@@ -623,6 +623,14 @@ async function getActiveCustomBackground() {
         }
     }
 
+    // A file uploaded in the popup replaces the URL for the same "custom image" slot.
+    if (crLocalBackground) {
+        return {
+            url: crLocalBackground,
+            scale: syncOpts.customBackgroundScale || 100,
+        };
+    }
+
     if (syncOpts.customBackgroundLink && syncOpts.customBackgroundLink !== "") {
         return {
             url: syncOpts.customBackgroundLink,
@@ -1028,6 +1036,10 @@ function setSidebarExpandedState(mode, expanded) {
 
 let assignments = null;
 let grades = null;
+// Local card images / background picked from disk in the popup, mirrored from storage.local
+// (see crLoadLocalImages below).
+let crLocalCardImages = {};
+let crLocalBackground = "";
 // When the request behind `grades` started, and whether a navigation invalidated it.
 // Canvas keeps one JS context across SPA navigation and recomputes course scores
 // server-side, so a promise resolved at page load used to feed every later dashboard
@@ -1828,6 +1840,7 @@ function startExtension() {
         changeFavicon();
         updateReminders();
         applyCustomBackground();
+        crLoadLocalImages();
         setupMobileNavStyle();
         ensureBetterSidebar();
         applyHideSidebar();
@@ -8520,6 +8533,45 @@ function restoreCardImage(card) {
 // Paints (or clears) a card's custom image. Every step is guarded: one unexpected
 // markup change used to abort the whole card loop, which also stopped names/codes
 // from being applied.
+/*
+Local files as card images / backgrounds ("Choose file" in the popup). A page cannot read
+file:// paths, so the popup reads the file, keeps GIFs byte-for-byte (re-encoding would kill
+the animation) and stores the result as a data URL in storage.local - sync's 8KB item quota
+could never hold one. These two globals mirror that storage for the render paths below.
+*/
+function crLoadLocalImages() {
+    try {
+        chrome.storage.local.get(["cr_local_images", "cr_local_background"], stored => {
+            crLocalCardImages = (stored && stored["cr_local_images"]) || {};
+            crLocalBackground = (stored && stored["cr_local_background"]) || "";
+            applyCardLocalImages();
+            applyCustomBackground();
+        });
+    } catch (e) { /* storage unavailable: URL images still work */ }
+}
+
+// Re-run just the image pass: cheaper than a full customizeCards() and it also covers cards
+// whose only customization is a local picture.
+chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== "local") return;
+    if (!changes["cr_local_images"] && !changes["cr_local_background"]) return;
+    crLoadLocalImages();
+});
+
+function applyCardLocalImages() {
+    if (!document.querySelector(".ic-DashboardCard")) return;
+    document.querySelectorAll(".ic-DashboardCard").forEach(card => {
+        const id = getCardId(card);
+        const local = crLocalCardImages[id] || "";
+        const cardOptions = (options["custom_cards"] || {})[id] || null;
+        if (!local) {
+            if (cardOptions) applyCardImage(card, cardOptions.img);
+            return;
+        }
+        applyCardImage(card, local);
+    });
+}
+
 function applyCardImage(card, img) {
     const header = card.querySelector(".ic-DashboardCard__header");
     const hero = card.querySelector(".ic-DashboardCard__header_hero");
@@ -8559,7 +8611,8 @@ function customizeCards(c = null) {
             if (!cardOptions) return;
             card.style.display = cardOptions.hidden === true ? "none" : "inline-block";
 
-            applyCardImage(card, cardOptions.img);
+            // A file picked in the popup wins over the URL field for the same card.
+            applyCardImage(card, crLocalCardImages[id] || cardOptions.img);
 
             // Canvas draws the name inside a <span> and the code as plain text, and older
             // hosts omit the span entirely: a missing node used to throw and abort every

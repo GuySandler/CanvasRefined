@@ -1554,6 +1554,12 @@
                     <input type="range" min="50" max="200" step="1" id="customBackgroundScale">
                 </div>
                 <input style="width:85%;" class="card-input" id="customBackgroundLink" placeholder="https://...">
+                <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px;">
+                    <button type="button" class="customization-button" id="customBackgroundFileBtn" data-i18n="choose_file">Choose file…</button>
+                    <button type="button" class="customization-button" id="customBackgroundFileClear" style="display:none;" data-i18n="remove_file">Remove file</button>
+                    <input type="file" id="customBackgroundFile" accept="image/*" style="display:none;">
+                </div>
+                <p class="sub-text" id="customBackgroundFileStatus" style="margin:6px 0 0;"></p>
                 <!-- Solid colour: when set it wins over the presets and the image URL -->
                 <div id="customBackgroundSolidRow" style="margin-top:12px;">
                     <span class="sub-text" style="font-weight:600; color:#e2e2e2;" data-i18n="solid_color">Solid color</span>

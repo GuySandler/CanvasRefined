@@ -2311,5 +2311,26 @@
     },
     "open_in_new_tabs": {
         "message": "Open links in new tabs"
+    },
+    "choose_file": {
+        "message": "Choose file…"
+    },
+    "remove_file": {
+        "message": "Remove file"
+    },
+    "using_local_file": {
+        "message": "Using this file instead of the URL above ({{SIZE}})."
+    },
+    "file_saved": {
+        "message": "Saved. Canvas tabs update by themselves."
+    },
+    "file_saved_shrunk": {
+        "message": "Saved (downscaled to keep storage small). Canvas tabs update by themselves."
+    },
+    "file_too_large": {
+        "message": "That file is too big. Try an image under 12 MB."
+    },
+    "file_failed": {
+        "message": "That file could not be read."
     }
 }
