@@ -2308,5 +2308,8 @@
     },
     "report_fix_done": {
         "message": "Cleared. Refresh Canvas to see the defaults."
+    },
+    "open_in_new_tabs": {
+        "message": "Open links in new tabs"
     }
 }

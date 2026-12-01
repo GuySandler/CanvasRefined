@@ -110,6 +110,7 @@ chrome.runtime.onInstalled.addListener(function () {
             "equal_height_cards": false,
             "hide_new_canvas": true,
             "hide_sequence_footer": false,
+            "open_in_new_tabs": false,
             "hide_navbar": false,
             "hide_sidebar": false,
             "cr_anim_entrance": false,

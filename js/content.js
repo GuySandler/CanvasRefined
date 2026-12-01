@@ -33,6 +33,42 @@ chrome.storage.onChanged.addListener((changes, area) => {
         });
     }
 });
+/*
+"Open links in new tabs" toggle. Canvas Refined draws its own links over Canvas pages (card
+grades, to-do items, announcements, the submission-page buttons); with the toggle on they
+open a tab instead of replacing the page the user is working in, which also keeps quiz and
+editor state intact.
+*/
+function crLinkAttrs() {
+    return options.open_in_new_tabs === true ? { target: "_blank", rel: "noopener noreferrer" } : {};
+}
+
+// Same thing for links built as HTML strings.
+function crLinkTargetAttr() {
+    return options.open_in_new_tabs === true ? ' target="_blank" rel="noopener noreferrer"' : "";
+}
+
+// Re-apply to links that already exist when the toggle flips.
+function applyLinkTargets() {
+    const on = options.open_in_new_tabs === true;
+    const selector = [
+        ".canvasrefined-card-grade",
+        ".canvasrefined-assignment-link",
+        ".canvasrefined-todo-item",
+        "#canvasrefined-assignment-return",
+        "#canvasrefined-assignment-grades",
+    ].join(", ");
+    document.querySelectorAll(selector).forEach((link) => {
+        if (on) {
+            link.setAttribute("target", "_blank");
+            link.setAttribute("rel", "noopener noreferrer");
+        } else {
+            link.removeAttribute("target");
+            link.removeAttribute("rel");
+        }
+    });
+}
+
 function getMsg(key, fallback) {
     if (overrideMessages && overrideMessages[key] && overrideMessages[key].message) {
         return overrideMessages[key].message;
@@ -292,6 +328,7 @@ function addSubmissionPageButton() {
         className: "canvasrefined-custom-btn",
         href: assignmentLink,
         textContent: chrome.i18n.getMessage("back_to_assignment") || "Back to Assignment",
+        ...crLinkAttrs(),
         style: "display:inline-flex;align-items:center;justify-content:center;align-self:center;margin-left:auto;margin-right:12px;padding:6px 12px;text-decoration:none;font-weight:700;color:inherit!important;",
     });
     if (gradeSummary && gradeSummary.parentNode === row) {
@@ -315,6 +352,7 @@ function addAssignmentPageButton() {
         className: "canvasrefined-custom-btn",
         href: link,
         textContent: chrome.i18n.getMessage("go_to_grades") || "Go to Grades",
+        ...crLinkAttrs(),
         style: "display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;margin-left:auto;padding:6px 12px;text-decoration:none;font-weight:700;font-size:16px;color:inherit!important;white-space:nowrap;",
     });
 }
@@ -1350,10 +1388,12 @@ function updateReminders() {
     const list = [];
     assignments.then(data => {
         data.forEach(item => {
-            const due = (new Date(item.plannable_date)).getTime();
             if (item.plannable_type === "announcement") return;
             // Grading rows are somebody else's deadline: never remind about them.
             if (isGradingItem(item)) return;
+            const dueDate = plannerItemDate(item);
+            if (!dueDate) return;
+            const due = dueDate.getTime();
             if (due < now) return;
             if (due > now + fiveDays * 2) return;
             // { due, title, href, hideCount }; hideCount -1 = has a submission.
@@ -2185,6 +2225,9 @@ function applyOptionsChanges(changes) {
             case "card_blur":
                 applyCustomBackground();
                 break;
+			case "open_in_new_tabs":
+				applyLinkTargets();
+				break;
 			case "todo_streaks":
 				crStreakRender();
 				break;
@@ -3212,8 +3255,8 @@ function getTodoTimeframePastDays() {
 
 // Before start of today (matches the Overdue group); overdue work bypasses the window.
 function isTodoOverdueItem(item) {
-    const due = new Date(item?.plannable_date);
-    if (isNaN(due.getTime())) return false;
+    const due = plannerItemDate(item);
+    if (!due) return false;
     due.setHours(0, 0, 0, 0);
     const today = new Date();
     today.setHours(0, 0, 0, 0);
@@ -3231,14 +3274,14 @@ function applyTodoTimeframe(items, lenientPast) {
     const pastDays = getTodoTimeframePastDays();
     const cutoff = now + ((betterTodoTimeframeOffset + 1) * days - pastDays) * dayMs;
     if (lenientPast === true && betterTodoTimeframeOffset <= 0) {
-        return items.filter(item => isGradingItem(item) || new Date(item.plannable_date).getTime() <= cutoff);
+        return items.filter(item => isGradingItem(item) || plannerItemTime(item) <= cutoff);
     }
     const windowStart = now + (betterTodoTimeframeOffset * days - pastDays) * dayMs;
     return items.filter(item => {
         // Grading work has no student-facing due date, so the timeframe never hides it.
         if (isGradingItem(item)) return true;
         if (lenientPast !== true && isTodoOverdueItem(item)) return true;
-        const t = new Date(item.plannable_date).getTime();
+        const t = plannerItemTime(item);
         return t > windowStart && t <= cutoff;
     });
 }
@@ -3296,6 +3339,34 @@ const TODO_SUB_ASSIGNMENT_TYPES = ["sub_assignment"];
 // Work waiting to be graded (teachers/TAs). It comes from Canvas' "to do" endpoint
 // and is cached next to the planner items, see the planner items section below.
 const TODO_GRADING_TYPE = "grading";
+/*
+A to-do item's date. Canvas does not always put a usable date in plannable_date: a
+discussion whose teacher only set an "available until" (lock) date can arrive with none, or
+with a todo_date that is not a deadline. Without a fallback those items were dropped by the
+timeframe filter and simply never showed up, so walk the fields Canvas does fill in.
+Order matters: a real due date wins, an "available until" date is the last resort.
+*/
+const TODO_DATE_FALLBACK_FIELDS = ["due_at", "todo_date", "available_until", "lock_at"];
+
+function plannerItemDate(item) {
+    const direct = item && item.plannable_date ? new Date(item.plannable_date) : null;
+    if (direct && !Number.isNaN(direct.getTime())) return direct;
+    const plannable = (item && item.plannable) || {};
+    for (const field of TODO_DATE_FALLBACK_FIELDS) {
+        const value = plannable[field];
+        if (!value) continue;
+        const date = new Date(value);
+        if (!Number.isNaN(date.getTime())) return date;
+    }
+    return null;
+}
+
+// Sort helper: undated items go last instead of poisoning the comparison with NaN.
+function plannerItemTime(item) {
+    const date = plannerItemDate(item);
+    return date ? date.getTime() : Infinity;
+}
+
 function isTodoTaskType(item) {
     const t = String(item.plannable_type || "").toLowerCase();
     return t === "assignment"
@@ -3853,7 +3924,7 @@ function renderProgressRings(container, scopedData) {
     } else {
         allAssignments = taskItems.filter(item => {
             if (!isDone(item) && isTodoOverdueItem(item)) return true;
-            const t = new Date(item.plannable_date).getTime();
+            const t = plannerItemTime(item);
             return t > bounds.start && t <= bounds.end;
         });
     }
@@ -4553,7 +4624,7 @@ function crStreakApplyItems(state, items, now) {
     const byDay = new Map();
     for (const item of items || []) {
         if (!crStreakIsOwnWork(item)) continue;
-        const key = crStreakDayKey(item.plannable_date);
+        const key = crStreakDayKey(plannerItemDate(item) || "");
         if (!key) continue;
         const day = byDay.get(key) || { total: 0, done: 0 };
         day.total++;
@@ -5485,11 +5556,11 @@ function populateAssignments(iscompleted = false) {
             if (aIsGraded !== bIsGraded) {
                 return aIsGraded - bIsGraded;
             }
-            return new Date(b.plannable_date) - new Date(a.plannable_date);
+            return plannerItemTime(b) - plannerItemTime(a);
         });
     } else {
         // Sort ascending so the visible-item budget below counts from due today onward.
-        assignments.sort((a, b) => new Date(a.plannable_date) - new Date(b.plannable_date));
+        assignments.sort((a, b) => plannerItemTime(a) - plannerItemTime(b));
     }
 
 	let assignmentCount = 0;
@@ -5504,7 +5575,7 @@ function populateAssignments(iscompleted = false) {
 				// stays visible instead of falling into "Later".
 				dueGroup = "0";
 			} else {
-				let dueDate = new Date(item.plannable_date);
+				let dueDate = plannerItemDate(item) || new Date(8640000000000000);
 				dueDate.setHours(0,0,0,0);
 				const diffDays = Math.round((dueDate - today) / (1000 * 60 * 60 * 24));
 				if (diffDays < 0) {dueGroup = -1;}
@@ -5576,7 +5647,10 @@ function populateAssignments(iscompleted = false) {
         const scoreBadge = options.todo_show_scores === true ? todoScoreBadgeHtml(item) : "";
         // Grading rows read "3 to grade" (plus the real due date when there is one)
         // instead of pretending to be a student deadline.
-        const dueLabel = grading ? gradingTodoSubtitle(item) : convertToDueDate(item.plannable_date);
+        // A discussion that only has an "available until" date shows that date; an item with
+        // no date at all shows nothing rather than a misleading "today".
+        const itemDate = plannerItemDate(item);
+        const dueLabel = grading ? gradingTodoSubtitle(item) : (itemDate ? convertToDueDate(itemDate.toISOString()) : "");
         const taskIcon = removeIcons ? "" : isCustomTask
             ? `<svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" style="width:100%;height:100%;display:block;">
                 <path d="M19.8201 14H15.6001C15.04 14 14.76 14 14.5461 14.109C14.3579 14.2049 14.2049 14.3578 14.1091 14.546C14.0001 14.7599 14.0001 15.0399 14.0001 15.6V19.82M20 12.7269V7.2C20 6.0799 20 5.51984 19.782 5.09202C19.5903 4.71569 19.2843 4.40973 18.908 4.21799C18.4802 4 17.9201 4 16.8 4H7.2C6.0799 4 5.51984 4 5.09202 4.21799C4.71569 4.40973 4.40973 4.71569 4.21799 5.09202C4 5.51984 4 6.0799 4 7.2V16.8C4 17.9201 4 18.4802 4.21799 18.908C4.40973 19.2843 4.71569 19.5903 5.09202 19.782C5.51984 20 6.0799 20 7.2 20H12.9496C13.4578 20 13.7118 20 13.9498 19.9407C14.1608 19.8882 14.3618 19.8016 14.5449 19.6844C14.7515 19.5522 14.926 19.3675 15.2751 18.9983L19.1254 14.9252C19.4486 14.5833 19.6101 14.4124 19.7255 14.2156C19.8278 14.041 19.903 13.8519 19.9486 13.6548C20 13.4325 20 13.1973 20 12.7269Z" stroke="var(--cr-todo-icon)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></path>
@@ -5599,7 +5673,7 @@ function populateAssignments(iscompleted = false) {
 			<div style="width:calc(100% - 40px);height:80%;display:flex;flex-direction:column;gap:5px;padding-left:2px;box-sizing:border-box;overflow:hidden;position:relative;">
 				<div style="display:flex;flex-direction:column;gap:3px;">
 					<span style="color:${classNameColor};font-size:12px;margin-top:-2px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;box-sizing:border-box;padding-right:22px;">${anonCourseNameForItem(item)}</span>
-					<a href="${taskHref}" style="color:inherit;text-decoration:none;font-weight:bold;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-sizing:border-box;padding-right:28px;margin-top:-5px;">${anonTitleForItem(item)}</a>
+					<a href="${taskHref}"${crLinkTargetAttr()} style="color:inherit;text-decoration:none;font-weight:bold;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-sizing:border-box;padding-right:28px;margin-top:-5px;">${anonTitleForItem(item)}</a>
 					<span style="color:var(--bctext-0);font-size:12px;margin-top:-5px;">${dueLabel}${scoreBadge}</span>
 				</div>
 				${editButtonSvg}
@@ -5713,7 +5787,7 @@ function populateAnnouncements() {
 			<div style="width:calc(100% - 40px);height:80%;display:flex;flex-direction:column;gap:5px;padding-left:2px;box-sizing:border-box;overflow:hidden;position:relative;">
 				<div style="display:flex;flex-direction:column;gap:3px;">
 					<span style="color:${classNameColor};font-size:12px;margin-top:-2px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;box-sizing:border-box;padding-right:22px;">${anonCourseNameForItem(item)}</span>
-					<a href="${canvasUrl(item.html_url)}" style="color:inherit;text-decoration:none;font-weight:bold;text-overflow:ellipsis;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:-5px;">${anonTitleForItem(item)}</a>
+					<a href="${canvasUrl(item.html_url)}"${crLinkTargetAttr()} style="color:inherit;text-decoration:none;font-weight:bold;text-overflow:ellipsis;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:-5px;">${anonTitleForItem(item)}</a>
 					<span style="color:var(--bctext-0);font-size:12px;margin-top:-5px;">${convertToDueDate(item.plannable_date)}</span>
 				</div>
 				<svg class="better-todo-announcement-checkmark" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" style="width:15px;height:15px;position:absolute;top:0px;right:5px;opacity:0.3;transition:all .3s ease;cursor:pointer;" onmouseover="this.style.opacity='1'" onmouseout="this.style.opacity='0.3'" title="${getMsg("mark_as_seen", "Mark as seen")}">
@@ -7130,10 +7204,10 @@ async function loadBetterTodo() {
                 // Fake courses join the real items, re-sorted chronologically.
                 if (options.hide_personal_details === true && options.anon_fake_todo === true) {
                     items = items.concat(buildFakeTodoItems())
-                        .sort((a, b) => new Date(a.plannable_date) - new Date(b.plannable_date));
+                        .sort((a, b) => plannerItemTime(a) - plannerItemTime(b));
                 }
                 items.forEach((item, index) => {
-                    let date = new Date(item.plannable_date);
+                    let date = plannerItemDate(item) || new Date();
                     let itemState = options.assignment_states[item.plannable_id];
 
                     let svg;
@@ -7157,7 +7231,9 @@ async function loadBetterTodo() {
                     let listItemContainer = document.createElement("div");
                     listItemContainer.classList.add("canvasrefined-todo-container");
                     listItemContainer.innerHTML = '<div class="canvasrefined-hover-preview"><p class="canvasrefined-preview-title"></p><p class="canvasrefined-preview-text"></p></div><div class="canvasrefined-todo-actions"></div><div class="canvasrefined-todo-icon"></div><a class="canvasrefined-todo-item"><div class="canvasrefined-todo-item-header"></div></a><button class="canvasrefined-todo-actions-btn"><i class="icon-more canvasrefined-dots-icon" aria-hidden="true"></i></button>';
-                    listItemContainer.querySelector(".canvasrefined-todo-item").href = item.html_url;
+                    const todoItemLink = listItemContainer.querySelector(".canvasrefined-todo-item");
+                    todoItemLink.href = item.html_url;
+                    Object.entries(crLinkAttrs()).forEach(([key, value]) => todoItemLink.setAttribute(key, value));
                     listItemContainer.dataset.id = item.plannable_id;
                     listItemContainer.querySelector('.canvasrefined-todo-icon').innerHTML += svg;
 
@@ -7262,7 +7338,9 @@ async function loadBetterTodo() {
 
                     let removeBtn = makeElement("div", actions, { "className": "canvasrefined-todo-action", "textContent": chrome.i18n.getMessage("todo_remove") || "Remove" });
                     removeBtn.innerHTML += x_svg;
-                    const dueAt = new Date(item.plannable_date).getTime();
+                    // Undated items (discussion with only an "available until" date) get a
+                    // far-future expiry so a manual cross-off is not cleared immediately.
+                    const dueAt = Number.isFinite(plannerItemTime(item)) ? plannerItemTime(item) : Date.now() + 3650 * 86400000;
 
                     let crossOffBtn = makeElement("div", actions, { "className": "canvasrefined-todo-action", "textContent": chrome.i18n.getMessage("todo_cross_off") || "Cross off" });
                     crossOffBtn.innerHTML += check_svg;
@@ -8181,7 +8259,7 @@ function insertGrades() {
                     const letter = percentToLetterGrade(score);
                     if (letter) percent = `${letter} ${percent}`;
                 }
-                let gradeContainer = cards[i].querySelector(".canvasrefined-card-grade") || makeElement("a", cards[i].querySelector(".ic-DashboardCard__header"), { "className": "canvasrefined-card-grade" });
+                let gradeContainer = cards[i].querySelector(".canvasrefined-card-grade") || makeElement("a", cards[i].querySelector(".ic-DashboardCard__header"), { "className": "canvasrefined-card-grade", ...crLinkAttrs() });
                 if (!gradeContainer) continue;
                 gradeContainer.textContent = options.hide_personal_details === true ? fakeGradeText("id:" + course_id) : percent;
                 if (options.grade_hover === true) {
@@ -8206,8 +8284,8 @@ Card assignments
 function createCardAssignment(assignment) {
     let assignmentContainer = document.createElement("div");
     assignmentContainer.className = "canvasrefined-assignment-container";
-    let assignmentName = makeElement("a", assignmentContainer, { "className": "canvasrefined-assignment-link", "textContent": anonTitleForItem(assignment), "href": assignment.html_url });
-    let assignmentDueAt = makeElement("span", assignmentContainer, { "className": "canvasrefined-assignment-dueat", "textContent": formatCardDue(new Date(assignment.plannable_date)) });
+    let assignmentName = makeElement("a", assignmentContainer, { "className": "canvasrefined-assignment-link", "textContent": anonTitleForItem(assignment), "href": assignment.html_url, ...crLinkAttrs() });
+    let assignmentDueAt = makeElement("span", assignmentContainer, { "className": "canvasrefined-assignment-dueat", "textContent": formatCardDue(plannerItemDate(assignment) || new Date()) });
     if (assignment.overdue === true) assignmentDueAt.classList.add("canvasrefined-assignment-overdue");
     if (assignment?.submissions?.submitted === true) {
         assignmentContainer.classList.add("canvasrefined-completed");
@@ -8275,7 +8353,8 @@ function preloadAssignmentEls() {
                 data.forEach(item => {
                     // Grading rows never render as a course card's "due" list.
                     if (isGradingItem(item)) return;
-                    let due = new Date(item.plannable_date);
+                    let due = plannerItemDate(item);
+                    if (!due) return;   // undated: nothing to show on a card
                     item.overdue = now >= due;
                     let o = {
                         "submitted": item.submissions && item.submissions.submitted === true,
@@ -11799,7 +11878,7 @@ function closeGlobalSearchModal() {
 
 function openGlobalSearchResult(item, newTab) {
     if (!item || !item.url) return;
-    if (newTab) {
+    if (newTab || options.open_in_new_tabs === true) {
         window.open(item.url, "_blank", "noopener");
         const input = document.getElementById("canvasrefined-gs-input");
         if (input) input.focus();
@@ -12796,7 +12875,7 @@ function combineAssignments(data) {
         deduped.reverse();
         combined = deduped;
     }
-    return combined.sort((a, b) => new Date(a.plannable_date).getTime() - new Date(b.plannable_date).getTime());
+    return combined.sort((a, b) => plannerItemTime(a) - plannerItemTime(b));
 }
 
 function cleanCustomAssignments() {
@@ -13110,7 +13189,7 @@ async function fetchPlannerItemsSince(startDate) {
 function mergePlannerItems(cached, fetched, windowStartMs) {
     const byKey = new Map();
     for (const item of cached) {
-        const due = new Date(item.plannable_date).getTime();
+        const due = plannerItemTime(item);
         if (due >= windowStartMs) continue; // superseded by the fresh fetch
         byKey.set(plannerItemKey(item), item);
     }
@@ -13125,11 +13204,11 @@ function sortAndTrimPlannerItems(items) {
     // Last occurrence per key wins: Canvas returns items oldest-first.
     const byKey = new Map();
     for (const item of items) {
-        if (new Date(item.plannable_date).getTime() < cutoff) continue;
+        if (plannerItemTime(item) < cutoff) continue;
         byKey.set(plannerItemKey(item), item);
     }
     const trimmed = [...byKey.values()];
-    trimmed.sort((a, b) => new Date(a.plannable_date) - new Date(b.plannable_date));
+    trimmed.sort((a, b) => plannerItemTime(a) - plannerItemTime(b));
     return trimmed;
 }
 
