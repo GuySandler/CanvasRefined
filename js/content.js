@@ -2185,6 +2185,9 @@ function applyOptionsChanges(changes) {
             case "card_blur":
                 applyCustomBackground();
                 break;
+			case "todo_streaks":
+				crStreakRender();
+				break;
 			case "better_todo":
 				if (options.better_todo) {
 					setupBetterTodo();
@@ -4442,10 +4445,358 @@ function dueGroupLabel(key) {
     return known[key] ? getMsg(known[key], key) : key;
 }
 
+/*
+Assignment streaks (lives above the Better Todo list).
+
+A day counts once every assignment, quiz, discussion and personal task due that day is
+submitted or checked off. A day with nothing due passes, so an empty weekend never breaks
+a run. History is one status per day in storage.local (per device, not synced) so the
+streak survives closing the tab: today is evaluated live, and past days are settled as
+soon as planner data covers them (PLANNER_LOOKBACK_DAYS is a full year).
+*/
+const CR_STREAK_STORAGE_KEY = "cr_streak_v1";
+const CR_STREAK_RISK_HOUR = 16;      // local time after which an unfinished day is "at risk"
+const CR_STREAK_KEEP_DAYS = 400;     // history retention, and the walk-back cap
+const CR_STREAK_WORK_TYPES = ["assignment", "quiz", "discussion_topic", "planner_note"];
+
+// Streak length -> flame. The colour climbs from ember to prism; the label is the flavour
+// text shown next to the count.
+const CR_STREAK_TIERS = [
+    { min: 0, label: "Kindling", color: "#ff9f45" },
+    { min: 3, label: "On Fire", color: "#ff6b35" },
+    { min: 7, label: "Blazing", color: "#ff2d55" },
+    { min: 14, label: "Violet Flame", color: "#b06cff" },
+    { min: 30, label: "Blue Flame", color: "#3ea6ff" },
+    { min: 60, label: "Jade Flame", color: "#2ee6a8" },
+    { min: 100, label: "Prism", color: "#a855f7" },
+    { min: 365, label: "Eternal", color: "#ffd75e" },
+];
+
+let crStreakState = null;        // { days: { "YYYY-MM-DD": "done"|"missed"|"none" }, best, totalDone }
+let crStreakLoadPromise = null;
+let crStreakSaveTimer = null;
+let crStreakRenderQueued = false;
+let crStreakTickTimer = null;
+
+// Local calendar day, not UTC: a streak is about the user's own midnight.
+function crStreakDayKey(value) {
+    const d = value instanceof Date ? value : new Date(value);
+    if (Number.isNaN(d.getTime())) return "";
+    return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+}
+
+// Only the user's own work: grading queues, peer reviews and sub-assignments belong to
+// somebody else's day, and announcements are not work at all.
+function crStreakIsOwnWork(item) {
+    if (!item) return false;
+    if (item.planner_override?.custom === true) return true;
+    return CR_STREAK_WORK_TYPES.includes(String(item.plannable_type || "").toLowerCase());
+}
+
+function crStreakItemDone(item) {
+    const done = item.submissions?.submitted === true || item.planner_override?.marked_complete === true;
+    return done && !isPinnedIncomplete(item);
+}
+
+function crStreakTier(streak) {
+    let tier = CR_STREAK_TIERS[0];
+    for (const candidate of CR_STREAK_TIERS) {
+        if (streak >= candidate.min) tier = candidate;
+    }
+    return tier;
+}
+
+function crStreakLoad() {
+    if (crStreakState) return Promise.resolve(crStreakState);
+    if (crStreakLoadPromise) return crStreakLoadPromise;
+    crStreakLoadPromise = chrome.storage.local.get(CR_STREAK_STORAGE_KEY).then(stored => {
+        const raw = stored && stored[CR_STREAK_STORAGE_KEY];
+        crStreakState = {
+            days: raw && typeof raw.days === "object" && raw.days ? raw.days : {},
+            best: Number.isFinite(raw?.best) ? raw.best : 0,
+            totalDone: Number.isFinite(raw?.totalDone) ? raw.totalDone : 0,
+            // First day the feature ran: history is only settled from here, so a fresh
+            // install does not retroactively "pass" the whole planner lookback window.
+            startedOn: typeof raw?.startedOn === "string" ? raw.startedOn : "",
+            // Highest tier already celebrated, so crossing one fires the effect once.
+            lastTier: Number.isFinite(raw?.lastTier) ? raw.lastTier : null,
+        };
+        return crStreakState;
+    }).catch(() => {
+        crStreakState = { days: {}, best: 0, totalDone: 0, startedOn: "", lastTier: null };
+        return crStreakState;
+    });
+    return crStreakLoadPromise;
+}
+
+// Writes are coalesced: the todo list re-renders often, and history only changes at most
+// once per day plus today's progress.
+let crStreakLastWritten = "";
+function crStreakSave() {
+    if (!crStreakState) return;
+    clearTimeout(crStreakSaveTimer);
+    crStreakSaveTimer = setTimeout(() => {
+        crStreakSaveTimer = null;
+        if (!crStreakState) return;
+        try {
+            const payload = JSON.stringify(crStreakState);
+            crStreakLastWritten = payload;
+            chrome.storage.local.set({ [CR_STREAK_STORAGE_KEY]: JSON.parse(payload) });
+        } catch (e) { /* storage full or gone: the in-memory streak still works */ }
+    }, 1500);
+}
+
+// Collapse planner items into per-day totals, settle any past day we can now judge, and
+// leave today live so the card can show progress and risk.
+function crStreakApplyItems(state, items, now) {
+    const todayKey = crStreakDayKey(now);
+    const byDay = new Map();
+    for (const item of items || []) {
+        if (!crStreakIsOwnWork(item)) continue;
+        const key = crStreakDayKey(item.plannable_date);
+        if (!key) continue;
+        const day = byDay.get(key) || { total: 0, done: 0 };
+        day.total++;
+        if (crStreakItemDone(item)) day.done++;
+        byDay.set(key, day);
+    }
+
+    if (!state.startedOn) state.startedOn = todayKey;
+
+    // Settle every past day since the streak started, not only the days that happen to
+    // have items: a day with nothing due has to be recorded as passing, otherwise the
+    // walk-back below would stop at the first empty weekend. "missed" is sticky, so
+    // finishing something late never rewrites history - that is the point of a streak.
+    //
+    // Skipped entirely when we have neither items nor history (a failed planner fetch on a
+    // fresh install would otherwise pass every day and invent a streak).
+    const trustData = (items || []).length > 0 || Object.keys(state.days).length > 0;
+    if (trustData) {
+        const cursor = new Date(now.getTime());
+        cursor.setHours(12, 0, 0, 0);
+        const started = new Date(state.startedOn + "T12:00:00");
+        if (!Number.isNaN(started.getTime())) cursor.setTime(Math.max(cursor.getTime(), started.getTime()));
+        for (;;) {
+            cursor.setDate(cursor.getDate() - 1);
+            const key = crStreakDayKey(cursor);
+            if (!key || key >= todayKey || key < state.startedOn) break;
+            if (state.days[key]) continue;
+            const counts = byDay.get(key) || { total: 0, done: 0 };
+            state.days[key] = counts.total === 0 || counts.done === counts.total ? "done" : "missed";
+        }
+    }
+
+    // Today is authoritative, and recorded as soon as it is satisfied so a closed tab
+    // cannot lose it.
+    const today = byDay.get(todayKey) || { total: 0, done: 0 };
+    const todayStatus = today.total === 0 ? "none" : (today.done === today.total ? "done" : "pending");
+    if (todayStatus === "done" || todayStatus === "none") state.days[todayKey] = "done";
+
+    // Retention: drop ancient keys so the object cannot grow without bound.
+    const cutoff = crStreakDayKey(new Date(now.getTime() - CR_STREAK_KEEP_DAYS * 86400000));
+    Object.keys(state.days).forEach(key => {
+        if (key < cutoff) delete state.days[key];
+    });
+
+    return { todayKey, today: { total: today.total, done: today.done, status: todayStatus } };
+}
+
+// Consecutive days ending today. A day with nothing due counts like a finished day - that
+// is what "passes" means here, so an empty weekend neither breaks nor stalls the run.
+// Today only extends the run once it is satisfied; an unfinished today shows as "at risk"
+// rather than breaking the streak before midnight.
+function crStreakLength(state, todayInfo, now = new Date()) {
+    let streak = 0;
+    // Walk from the same instant that produced todayInfo: reading the ambient clock here
+    // would let a render that straddles midnight mix two days.
+    const cursor = new Date(now.getTime());
+    cursor.setHours(12, 0, 0, 0);
+    cursor.setDate(cursor.getDate() - 1);
+    for (let i = 0; i < CR_STREAK_KEEP_DAYS; i++) {
+        const status = state.days[crStreakDayKey(cursor)];
+        if (status !== "done") break;
+        streak++;
+        cursor.setDate(cursor.getDate() - 1);
+    }
+    if (todayInfo.status === "done" || todayInfo.status === "none") streak++;
+    return streak;
+}
+
+// Layered flame, recoloured per tier through --cr-streak-color (see .cr-streak-flame in
+// content.css): the outer edge is the tier colour darkened, the body is the tier colour,
+// the core is the tier colour warmed toward white.
+const CR_STREAK_FLAME_SVG = '<svg viewBox="-33 0 255 255" preserveAspectRatio="xMidYMid meet" aria-hidden="true">' +
+    '<g class="cr-flame">' +
+        '<path class="cr-flame-outer" fill-rule="evenodd" d="M187.899,164.809 C185.803,214.868 144.574,254.812 94.000,254.812 C42.085,254.812 -0.000,211.312 -0.000,160.812 C-0.000,154.062 -0.121,140.572 10.000,117.812 C16.057,104.191 19.856,95.634 22.000,87.812 C23.178,83.513 25.469,76.683 32.000,87.812 C35.851,94.374 36.000,103.812 36.000,103.812 C36.000,103.812 50.328,92.817 60.000,71.812 C74.179,41.019 62.866,22.612 59.000,9.812 C57.662,5.384 56.822,-2.574 66.000,0.812 C75.352,4.263 100.076,21.570 113.000,39.812 C131.445,65.847 138.000,90.812 138.000,90.812 C138.000,90.812 143.906,83.482 146.000,75.812 C148.365,67.151 148.400,58.573 155.999,67.813 C163.226,76.600 173.959,93.113 180.000,108.812 C190.969,137.321 187.899,164.809 187.899,164.809 Z"/>' +
+        '<path class="cr-flame-body" fill-rule="evenodd" d="M94.000,254.812 C58.101,254.812 29.000,225.711 29.000,189.812 C29.000,168.151 37.729,155.000 55.896,137.166 C67.528,125.747 78.415,111.722 83.042,102.172 C83.953,100.292 86.026,90.495 94.019,101.966 C98.212,107.982 104.785,118.681 109.000,127.812 C116.266,143.555 118.000,158.812 118.000,158.812 C118.000,158.812 125.121,154.616 130.000,143.812 C131.573,140.330 134.753,127.148 143.643,140.328 C150.166,150.000 159.127,167.390 159.000,189.812 C159.000,225.711 129.898,254.812 94.000,254.812 Z"/>' +
+        '<path class="cr-flame-core" fill-rule="evenodd" d="M95.000,183.812 C104.250,183.812 104.250,200.941 116.000,223.812 C123.824,239.041 112.121,254.812 95.000,254.812 C77.879,254.812 69.000,240.933 69.000,223.812 C69.000,206.692 85.750,183.812 95.000,183.812 Z"/>' +
+    '</g>' +
+'</svg>';
+
+// True when this render crossed into a new tier. A fresh state records the tier silently,
+// so installing the feature never fires confetti, and re-renders inside one tier are inert.
+function crStreakTierUp(state, tier) {
+    if (!tier) return false;
+    if (!Number.isFinite(state.lastTier)) {
+        state.lastTier = tier.min;
+        return false;
+    }
+    if (tier.min <= state.lastTier) return false;
+    state.lastTier = tier.min;
+    return true;
+}
+
+// Milestone effect. The todo list pairs an effect with the item's exit animation; the streak
+// card stays put, so only the particle burst is borrowed. Respects the user's celebration
+// types/amount settings, and falls back to confetti for the rocket (that one rides the exit).
+function crStreakCelebrate(card) {
+    if (document.hidden || !card || !card.isConnected) return;
+    const types = enabledCelebrationTypes();
+    if (!types.length) return;
+    const type = types[Math.floor(Math.random() * types.length)];
+    ensureCelebrationStyles();
+    const fire = {
+        confetti: () => createConfettiBurst(card, { count: 90 }),
+        fireworks: () => createFireworksBurst(card),
+        sparkles: () => createSparkleBurst(card),
+        hearts: () => createRisingHearts(card),
+        rocket: () => createConfettiBurst(card, { count: 90 }),
+    }[type];
+    if (!fire) return;
+    // Same lead-in the todo list uses, so the burst is not instant on paint.
+    setTimeout(() => {
+        if (!card.isConnected) return;
+        try { fire(); } catch (e) { logError(e); }
+    }, CELEBRATION_LEAD_IN);
+}
+
+function crStreakCard(location) {
+    if (!location) return document.getElementById("canvasrefined-streak");
+    let card = location.querySelector(":scope > #canvasrefined-streak");
+    if (!card) {
+        card = document.createElement("div");
+        card.id = "canvasrefined-streak";
+        card.className = "canvasrefined-streak";
+        // Fixed literal markup, no interpolation and no page/user data in it.
+        card.innerHTML =
+            '<div class="cr-streak-top">' +
+                '<span class="cr-streak-flame">' + CR_STREAK_FLAME_SVG + '</span>' +
+                '<span class="cr-streak-count"></span>' +
+                '<span class="cr-streak-unit"></span>' +
+                '<span class="cr-streak-tier"></span>' +
+            '</div>' +
+            '<div class="cr-streak-bar" role="progressbar" aria-valuemin="0"><i></i></div>' +
+            '<div class="cr-streak-risk"></div>';
+        location.insertBefore(card, location.firstChild);
+    }
+    return card;
+}
+
+function crStreakPaint(card, info) {
+    const { streak, today, atRisk } = info;
+    const tier = crStreakTier(streak);
+    card.dataset.tier = tier.label.toLowerCase().replace(/\s+/g, "-");
+    card.style.setProperty("--cr-streak-color", tier.color);
+    card.title = getMsg("streak_tooltip", "Every day you finish everything due counts. A day with nothing due passes.");
+
+    card.querySelector(".cr-streak-count").textContent = String(streak);
+    card.querySelector(".cr-streak-unit").textContent = streak === 1
+        ? getMsg("streak_day", "day streak")
+        : getMsg("streak_days", "day streak");
+    card.querySelector(".cr-streak-tier").textContent = getMsg("streak_tier_" + tier.label.toLowerCase().replace(/\s+/g, "_"), tier.label);
+
+    const bar = card.querySelector(".cr-streak-bar");
+    const pct = today.total === 0 ? 100 : Math.round((today.done / today.total) * 100);
+    bar.setAttribute("aria-valuemax", String(Math.max(1, today.total)));
+    bar.setAttribute("aria-valuenow", String(today.done));
+    bar.querySelector("i").style.width = pct + "%";
+
+    const risk = card.querySelector(".cr-streak-risk");
+    // Explicit "block": the stylesheet hides the row by default, so clearing the inline
+    // value would leave it hidden.
+    risk.style.display = atRisk ? "block" : "none";
+    if (atRisk) risk.textContent = getMsg("streak_risk", "Finish everything by midnight or the streak ends");
+
+}
+
+function crStreakRender(location) {
+    const host = location || document.getElementById("canvasrefined-todo-list");
+    if (!host) return;
+    const enabled = options.better_todo === true && options.todo_streaks !== false;
+    const existing = document.getElementById("canvasrefined-streak");
+    if (!enabled) {
+        if (existing) existing.remove();
+        return;
+    }
+    if (typeof assignments?.then !== "function") return;
+    const card = crStreakCard(host);
+    if (!card) return;
+
+    Promise.all([assignments, crStreakLoad()]).then(([items, state]) => {
+        if (!card.isConnected) return;
+        const now = new Date();
+        const info = crStreakApplyItems(state, items, now);
+        const streak = crStreakLength(state, info.today, now);
+        if (streak > state.best) state.best = streak;
+        if (crStreakTierUp(state, crStreakTier(streak))) crStreakCelebrate(card);
+        let totalDone = 0;
+        Object.values(state.days).forEach(status => { if (status === "done") totalDone++; });
+        state.totalDone = totalDone;
+        crStreakSave();
+
+        // Risk only matters while today is still unfinished and the afternoon is gone.
+        const atRisk = info.today.status === "pending" && now.getHours() >= CR_STREAK_RISK_HOUR;
+        crStreakPaint(card, { streak, today: info.today, best: state.best, totalDone, atRisk });
+    }).catch(e => logError(e));
+}
+
+// Re-render on the next frame; the todo list asks for this on every item check.
+function crStreakSchedule() {
+    if (crStreakRenderQueued) return;
+    crStreakRenderQueued = true;
+    requestAnimationFrame(() => {
+        crStreakRenderQueued = false;
+        crStreakRender();
+    });
+}
+
+// The report tab's "Restore streak" edits storage.local directly. Drop the cached state so
+// the card re-renders instead of replaying the pre-repair copy. Our own saves echo back
+// through here too, so anything that matches what we hold (or last wrote) is ignored -
+// without that guard the re-render would write again and loop.
+chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== "local" || !changes[CR_STREAK_STORAGE_KEY]) return;
+    const incoming = changes[CR_STREAK_STORAGE_KEY].newValue;
+    if (!incoming) return;
+    const serialized = JSON.stringify(incoming);
+    if (serialized === crStreakLastWritten) return;
+    if (crStreakState && serialized === JSON.stringify(crStreakState)) return;
+    crStreakState = null;
+    crStreakLoadPromise = null;
+    crStreakSchedule();
+});
+
+// A day ends (and 4pm arrives) without any DOM event, so re-evaluate on a slow timer and
+// when the tab comes back into view.
+function crStreakStartTicker() {
+    if (crStreakTickTimer) return;
+    crStreakTickTimer = setInterval(() => {
+        if (document.hidden) return;
+        if (!document.getElementById("canvasrefined-todo-list")) return;
+        crStreakRender();
+    }, 60 * 1000);
+    document.addEventListener("visibilitychange", () => {
+        if (!document.hidden) crStreakSchedule();
+    });
+}
+
 async function createTodoSections(location) {
 	if (!location || !assignments || typeof assignments.then !== "function") return;
 	// Render-generation guard: capture the counter at call time and bail if a newer render started.
 	const renderGen = ++todoRenderGen;
+	// The streak card lives above the list header and is re-rendered on every rebuild.
+	crStreakRender(location);
+	crStreakStartTicker();
 	if (!location.querySelector("#better-todo-header")) {
 		let header = makeElement("div", location, { id: "better-todo-header" });
 		header.style = "display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--bcbackground-1);padding-bottom:-2px;";
@@ -6046,6 +6397,8 @@ function markAs(item, element, makeComplete, opts = {}) {
     // Canvas sometimes 400s even though the change lands: update the UI now, persist later.
     item.planner_override = item.planner_override || {};
     item.planner_override.marked_complete = completeState;
+    // Streak card tracks today's progress live (cheap, frame-debounced).
+    crStreakSchedule();
 
     // Cancel timers left by a previous markAs on this element (fast double-click).
     element.__crCelebrationCancelled = true;

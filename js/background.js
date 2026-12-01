@@ -72,6 +72,7 @@ chrome.runtime.onInstalled.addListener(function () {
             "quick_links_font_size": 12,
             "quick_links_icon_size": 36,
             "better_todo": true,
+            "todo_streaks": true,
             "todo_hr24": false,
 			"todo_separate_scrollbar": false,
             "better_sidebar": false,

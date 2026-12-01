@@ -152,6 +152,78 @@ h2 {margin-top: 20px;font-weight:600}
 .github-button {display: flex;align-items: center;justify-content: center;gap: 7px;padding: 9px 10px;border: none;border-radius: 8px;background: #30363d;color: #fff;font-family: inherit;font-size: 13px;font-weight: 600;text-decoration: none;transition: .15s background}
 .github-button:hover {background: #21262d;cursor: pointer}
 .github-button:active {filter: brightness(85%)}
+/* Report tab: one card holds the whole "get in touch" block */
+.report-card {display: flex;flex-direction: column;gap: 8px;padding: 12px 13px;}
+.report-card > .header-small {margin: 0;}
+.report-lead {margin: 0;font-size: 13px;line-height: 1.4;}
+.report-social {margin: 0;font-size: 12px;}
+.report-links {display: flex;gap: 10px;flex-wrap: wrap;}
+.report-links > a {flex: 1 1 140px;}
+.report-email {margin: 0;font-size: 11px;opacity: .85;}
+/* ---- Report issue tab ----------------------------------------------------------------
+   One card per section, with a shared set of small components: a setting row (text left,
+   action right), a compact button, a note block, a key/value list and a nested sub-panel. */
+.report-issue-container .option-container {margin-top: 10px;padding: 14px;}
+.report-issue-container .header-small {display: flex;align-items: center;gap: 8px;margin: 0 0 8px;font-size: 13.5px;font-weight: 700;letter-spacing: .01em;}
+.report-desc {margin: 0 0 10px;font-size: 12px;line-height: 1.45;color: #c7c7c7;}
+.cr-group {margin: 18px 0 0;padding: 0 2px;font-size: 10.5px;font-weight: 700;text-transform: uppercase;letter-spacing: .09em;color: #8a8a8a;}
+.cr-group:first-of-type {margin-top: 14px;}
+.cr-row {display: flex;align-items: center;gap: 12px;justify-content: space-between;}
+.cr-row > p,.cr-row > span {flex: 1 1 auto;min-width: 0;margin: 0;font-size: 12px;line-height: 1.45;color: #c7c7c7;}
+.cr-row + .cr-row {margin-top: 8px;}
+.cr-btn {flex: 0 0 auto;min-width: 58px;padding: 7px 13px;border-radius: 8px;border: 1px solid #ffffff26;background: #ffffff12;color: #e8e8e8;font: inherit;font-size: 12.5px;font-weight: 600;cursor: pointer;transition: background .15s ease,border-color .15s ease,color .15s ease,transform .1s ease;}
+.cr-btn:hover {background: #ffffff1f;border-color: #ffffff3d;}
+.cr-btn:active {transform: translateY(1px);}
+.cr-btn:focus-visible {outline: 2px solid #5ca5f6;outline-offset: 2px;}
+.cr-btn.cr-wide {width: 100%;}
+.cr-btn.cr-danger {border-color: #e7495e73;background: #e7495e1f;color: #ff97a3;}
+.cr-btn.cr-danger:hover {background: #e7495e33;border-color: #e7495eb3;color: #ffb3bc;}
+/* Armed: the next click commits, so say it in the button itself. */
+.cr-btn.cr-danger.armed {background: #e7495e4d;border-color: #ff8092;color: #fff;box-shadow: 0 0 0 2px #e7495e40;}
+.cr-note {margin: 0 0 10px;padding: 7px 10px;border-left: 3px solid #e0a53a;border-radius: 4px;background: #e0a53a1a;color: #e7c886;font-size: 11.5px;line-height: 1.45;}
+.cr-kv {display: grid;grid-template-columns: 1fr auto;gap: 5px 14px;margin: 0;font-size: 12px;}
+.cr-kv dt {margin: 0;color: #c7c7c7;}
+.cr-kv dd {margin: 0;color: #f0f0f0;font-weight: 600;text-align: right;font-variant-numeric: tabular-nums;}
+.cr-subpanel {display: flex;flex-direction: column;gap: 9px;margin-top: 10px;padding: 10px 11px;border: 1px solid #ffffff14;border-radius: 8px;background: #00000045;}
+.cr-subpanel .sub-option {margin: 0;}
+.cr-hint {margin: 8px 0 0;font-size: 11px;line-height: 1.45;color: #9a9a9a;}
+.cr-range-row {display: flex;align-items: center;gap: 12px;}
+.cr-range-row input[type="range"] {flex: 1 1 auto;min-width: 0;}
+.cr-value {flex: 0 0 auto;min-width: 36px;padding: 3px 8px;border-radius: 6px;background: #ffffff14;color: #fff;font-size: 12px;font-weight: 700;text-align: center;font-variant-numeric: tabular-nums;}
+.cr-badge {font-size: 9px;font-weight: 700;text-transform: uppercase;letter-spacing: .06em;padding: 2px 6px;border-radius: 999px;background: #ffb02e26;border: 1px solid #ffb02e4d;color: #ffc55c;}
+/* Contact strip: three equal actions + one fine-print line */
+.report-fine {margin: 0;font-size: 10.5px;line-height: 1.35;color: #9a9a9a;}
+.report-links > a {flex: 1 1 0;min-width: 0;}
+.mail-button {display: flex;align-items: center;justify-content: center;gap: 7px;padding: 9px 10px;border: 1px solid #ffffff26;border-radius: 8px;background: #ffffff12;color: #e8e8e8;font-family: inherit;font-size: 13px;font-weight: 600;text-decoration: none;transition: background .15s ease,border-color .15s ease;}
+.mail-button:hover {background: #ffffff1f;border-color: #ffffff3d;}
+/* Accordion: one line per tool, summary carries the state, one open at a time */
+.cr-acc {display: flex;flex-direction: column;gap: 6px;margin-top: 12px;}
+/* Standalone action sitting at the top of the dropdown box (no collapsible panel) */
+.cr-acc-action {display: flex;align-items: center;justify-content: center;gap: 8px;width: 100%;padding: 10px 12px;border: 1px solid #ffffff2e;border-radius: 10px;background: #ffffff14;color: #e8e8e8;font: inherit;font-size: 11.5px;font-weight: 600;text-align: center;cursor: pointer;transition: background .15s ease,border-color .15s ease,color .15s ease;}
+.cr-acc-action:hover {background: #ffffff22;border-color: #ffffff4d;color: #fff;}
+.cr-acc-action:focus-visible {outline: 2px solid #5ca5f6;outline-offset: 2px;}
+.cr-acc-action .cr-acc-icon {color: #c7c7c7;}
+.cr-acc-action:hover .cr-acc-icon {color: #fff;}
+.cr-acc-item {border: 1px solid transparent;border-radius: 10px;background: var(--containerbg);overflow: hidden;transition: border-color .15s ease,background .15s ease;}
+.cr-acc-item.open {border-color: #ffffff1f;background: #00000059;}
+.cr-acc-head {display: flex;align-items: center;gap: 9px;width: 100%;padding: 10px 12px;border: none;background: none;color: inherit;font: inherit;text-align: left;cursor: pointer;}
+.cr-acc-head:hover {background: #ffffff0a;}
+.cr-acc-head:focus-visible {outline: 2px solid #5ca5f6;outline-offset: -2px;}
+.cr-acc-icon {display: inline-flex;flex: 0 0 auto;color: #9aa3ab;}
+.cr-acc-item.open .cr-acc-icon {color: #8ab4f8;}
+.cr-acc-title {flex: 0 0 auto;font-size: 13px;font-weight: 700;color: #f0f0f0;}
+.cr-acc-summary {flex: 1 1 auto;min-width: 0;font-size: 11px;color: #9a9a9a;text-align: right;white-space: nowrap;overflow: hidden;text-overflow: ellipsis;font-variant-numeric: tabular-nums;}
+.cr-acc-chevron {flex: 0 0 auto;display: inline-flex;color: #8a8a8a;transition: transform .18s ease;}
+.cr-acc-item.open .cr-acc-chevron {transform: rotate(90deg);}
+.cr-acc-body {display: none;padding: 11px 13px 13px;border-top: 1px solid #ffffff12;}
+.cr-acc-body > * + * {margin-top: 10px;}
+.cr-acc-body .cr-row {align-items: flex-start;}
+.cr-acc-body .cr-btn {margin-top: 1px;}
+
+.cr-acc-item.open .cr-acc-body {display: block;}
+.cr-divider {height: 1px;margin: 12px 0;background: #ffffff12;}
+.cr-mini {margin: 0 0 6px;font-size: 11px;font-weight: 700;text-transform: uppercase;letter-spacing: .07em;color: #9aa3ab;}
+.report-issue-container textarea.card-input {min-height: 68px;padding: 8px;background: #00000059;border: 1px solid #ffffff14;border-radius: 7px;font-family: ui-monospace, SFMono-Regular, Menlo, monospace;font-size: 11px;line-height: 1.45;resize: vertical;}
 /* Update announcement box: blue attention banner at the very top of the main popup */
 .update-box {margin-bottom:14px;padding:14px 16px 12px;border:1px solid #2f81f7;border-radius:12px;background:linear-gradient(165deg, rgba(47,129,247,.28), rgba(47,129,247,.10) 70%, rgba(47,129,247,.05));box-shadow:0 0 0 1px rgba(47,129,247,.18), 0 4px 16px rgba(47,129,247,.28);}
 .update-box-title {margin:0 0 6px;font-size:15px;font-weight:700;color:#58a6ff;letter-spacing:.02em;}

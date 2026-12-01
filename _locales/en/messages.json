@@ -203,12 +203,6 @@
     "card_letter": {
         "message": "Show letter grade"
     },
-    "card_limit": {
-        "message": "Card limit"
-    },
-    "card_limit_desc": {
-        "message": "Adjusting this number will reset your cards and could cause storage issues."
-    },
     "card_method": {
         "message": "Card method"
     },
@@ -298,12 +292,6 @@
     },
     "clear_background": {
         "message": "Clear Background"
-    },
-    "clear_cache": {
-        "message": "Clear planner cache"
-    },
-    "clear_cache_desc": {
-        "message": "This deletes the cached to-do list data (assignments, announcements, reminders) so it is re-fetched fresh from Canvas. Open Canvas tabs update automatically."
     },
     "click_eye": {
         "message": "Click the eye on a course to hide or show its card."
@@ -412,12 +400,6 @@
     },
     "dark_default": {
         "message": "Default"
-    },
-    "dark_inspector": {
-        "message": "Dark mode inspector"
-    },
-    "dark_inspector_desc": {
-        "message": "This will inspect the page for any dark mode gaps."
     },
     "dark_light": {
         "message": "Light"
@@ -566,9 +548,6 @@
     "equal_height_cards": {
         "message": "Equal Height"
     },
-    "error_log": {
-        "message": "Error log"
-    },
     "example_reminder_desc": {
         "message": "This notification will pop up in other pages to remind you of incomplete assignments that are due in less than 6 hours."
     },
@@ -577,9 +556,6 @@
     },
     "excused": {
         "message": "Excused"
-    },
-    "experimental": {
-        "message": "This is an experimental feature."
     },
     "export_background": {
         "message": "Background & opacity"
@@ -1763,12 +1739,6 @@
     "storage_quota_label": {
         "message": "Local quota:"
     },
-    "storage_reset": {
-        "message": "Storage reset"
-    },
-    "storage_reset_desc": {
-        "message": "This will reset all settings to the default. You will need to refresh the page after."
-    },
     "storage_sync_label": {
         "message": "Settings (sync):"
     },
@@ -2242,5 +2212,101 @@
     },
     "quiz_safe_tool_blocked": {
         "message": "Quiz Safe Mode is on for this page, so this tool is disabled here."
+    },
+    "todo_streaks": {
+        "message": "Assignment streaks"
+    },
+    "streak_days": {
+        "message": "day streak"
+    },
+    "streak_day": {
+        "message": "day streak"
+    },
+    "streak_risk": {
+        "message": "Finish everything by midnight or the streak ends"
+    },
+    "streak_tooltip": {
+        "message": "Every day you finish everything due counts. A day with nothing due passes."
+    },
+    "streak_tier_kindling": {
+        "message": "Kindling"
+    },
+    "streak_tier_on_fire": {
+        "message": "On Fire"
+    },
+    "streak_tier_blazing": {
+        "message": "Blazing"
+    },
+    "streak_tier_violet_flame": {
+        "message": "Violet Flame"
+    },
+    "streak_tier_blue_flame": {
+        "message": "Blue Flame"
+    },
+    "streak_tier_jade_flame": {
+        "message": "Jade Flame"
+    },
+    "streak_tier_prism": {
+        "message": "Prism"
+    },
+    "streak_tier_eternal": {
+        "message": "Eternal"
+    },
+    "streak_restore_title": {
+        "message": "Restore streak"
+    },
+    "streak_restore_desc": {
+        "message": "Did a glitch break your earned streak? Press this button to mark the previous day as fulfilled!"
+    },
+    "streak_restore_warning": {
+        "message": "Don't abuse this! This is for your own good!"
+    },
+    "streak_restore_usage": {
+        "message": "Restored {{COUNT}} time(s) so far."
+    },
+    "streak_restore_empty": {
+        "message": "No streak history yet - open Canvas once so tracking can start."
+    },
+    "streak_restore_intact": {
+        "message": "Nothing to restore - your streak has no missed day."
+    },
+    "streak_restore_confirm": {
+        "message": "Click Go again to mark {{DATE}} as completed and reconnect the streak."
+    },
+    "streak_restored": {
+        "message": "Restored {{DATE}}."
+    },
+    "report_group_storage": {
+        "message": "Storage & cache"
+    },
+    "report_social_short": {
+        "message": "Quicker help on Discord or GitHub - email is for private matters."
+    },
+    "report_summary_restores": {
+        "message": "Restored {{COUNT}}x"
+    },
+    "report_state_on": {
+        "message": "On"
+    },
+    "report_state_off": {
+        "message": "Off"
+    },
+    "report_trouble_title": {
+        "message": "Stuff isn't working correctly"
+    },
+    "report_fix_todo": {
+        "message": "Fix todo list issue"
+    },
+    "report_fix_other": {
+        "message": "Fix other issue"
+    },
+    "report_fix_other_desc": {
+        "message": "Resets every Canvas Refined setting to its default and clears the cached data. Refresh Canvas afterwards. Streak history is kept."
+    },
+    "report_fix_confirm": {
+        "message": "warning: this will clear a lot of info!"
+    },
+    "report_fix_done": {
+        "message": "Cleared. Refresh Canvas to see the defaults."
     }
 }

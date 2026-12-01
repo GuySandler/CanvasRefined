@@ -820,3 +820,33 @@ html.cr-admire-mode {overflow:hidden !important;}
 #canvasrefined-darkmode-toast::before {content:"";flex:0 0 auto;width:9px;height:9px;border-radius:50%;background:#c7cdd1;}
 #canvasrefined-darkmode-toast[data-dark="true"]::before {background:#56caf0;box-shadow:0 0 0 3px rgba(86,202,240,0.18);}
 @media (prefers-reduced-motion: reduce) {#canvasrefined-darkmode-toast {transition:none;}}
+
+/* Assignment streak card, mounted as the first child of the Better Todo sidebar. The flame
+   colour comes from --cr-streak-color, which the script sets per tier. */
+.canvasrefined-streak {--cr-streak-color: #ff9f45;/* Text-safe variants of the tier hue: pulled toward the theme's own text colour, which is what keeps pale tiers (jade, gold) legible on a light preset as well as a dark one. The flame keeps the raw colour - it is a graphic, not text. Ratios measured in Chrome: the 21px bold count clears 3:1 and the 10px chip clears 4.5:1 for every tier on both presets. */--cr-streak-ink: color-mix(in srgb, var(--cr-streak-color) 50%, var(--bctext-0, #000));--cr-streak-ink-strong: color-mix(in srgb, var(--cr-streak-color) 40%, var(--bctext-0, #000));position: relative;margin: 0 0 10px;padding: 10px 12px 9px;border-radius: 10px;box-sizing: border-box;background: var(--bcbackground-2, #f5f5f5);border: 1px solid color-mix(in srgb, var(--cr-streak-color) 35%, var(--bcborders, #c7cdd1));color: var(--bctext-0, #2d3b45);font-size: 12px;line-height: 1.3;overflow: hidden;}
+.canvasrefined-streak::after {content: "";position: absolute;inset: 0;pointer-events: none;background: radial-gradient(120% 90% at 12% 0%, color-mix(in srgb, var(--cr-streak-color) 15%, transparent), transparent 70%);}
+.cr-streak-top {display: flex;align-items: center;gap: 1px;position: relative;z-index: 1;}
+.cr-streak-flame {display: inline-flex;flex: 0 0 auto;color: var(--cr-streak-color);filter: drop-shadow(0 0 6px color-mix(in srgb, var(--cr-streak-color) 55%, transparent));}
+.cr-streak-flame svg {display: block;width: 25px;height: 25px;}
+/* Layered flame: deep edge, tier-coloured body, hot core. */
+.cr-flame-outer {fill: color-mix(in srgb, var(--cr-streak-color) 60%, #4a0b00);}
+.cr-flame-body {fill: var(--cr-streak-color);}
+.cr-flame-core {fill: color-mix(in srgb, var(--cr-streak-color) 26%, #fffdf0);}
+.cr-streak-count {margin-left: 2px;font-size: 21px;font-weight: 800;letter-spacing: -.03em;color: var(--cr-streak-ink);font-variant-numeric: tabular-nums;}
+.cr-streak-unit {margin-left: 5px;font-weight: 600;opacity: .85;margin-right: auto;}
+.cr-streak-tier {font-size: 10px;font-weight: 700;text-transform: uppercase;letter-spacing: .05em;padding: 2px 6px;border-radius: 999px;background: color-mix(in srgb, var(--cr-streak-color) 20%, transparent);border: 1px solid color-mix(in srgb, var(--cr-streak-color) 40%, transparent);color: var(--cr-streak-ink-strong);white-space: nowrap;}
+.cr-streak-bar {position: relative;height: 5px;margin: 7px 0 0;border-radius: 999px;background: color-mix(in srgb, var(--bctext-0, #000) 14%, transparent);overflow: hidden;z-index: 1;}
+.cr-streak-bar > i {display: block;height: 100%;width: 0;border-radius: 999px;background: var(--cr-streak-ink-strong);transition: width .45s cubic-bezier(.2,.9,.2,1);}
+.cr-streak-risk {position: relative;z-index: 1;display: none;margin-top: 6px;padding: 4px 7px;border-radius: 6px;font-weight: 700;font-size: 11px;color: color-mix(in srgb, #ff2d55 70%, var(--bctext-0, #000));background: color-mix(in srgb, #ff2d55 16%, transparent);border: 1px solid color-mix(in srgb, #ff2d55 42%, transparent);}
+/* Top tiers get a colour-cycling flame (the count stays a readable solid colour). */
+.canvasrefined-streak[data-tier="prism"] .cr-streak-flame,
+.canvasrefined-streak[data-tier="eternal"] .cr-streak-flame {animation: cr-streak-flicker 2.4s ease-in-out infinite, cr-streak-hue 7s linear infinite;}
+@keyframes cr-streak-hue {from {filter: drop-shadow(0 0 6px color-mix(in srgb, var(--cr-streak-color) 55%, transparent)) hue-rotate(0deg);}to {filter: drop-shadow(0 0 10px color-mix(in srgb, var(--cr-streak-color) 65%, transparent)) hue-rotate(360deg);}}
+.canvasrefined-streak[data-tier="blazing"] .cr-streak-flame,
+.canvasrefined-streak[data-tier="violet-flame"] .cr-streak-flame,
+.canvasrefined-streak[data-tier="blue-flame"] .cr-streak-flame,
+.canvasrefined-streak[data-tier="jade-flame"] .cr-streak-flame,
+.canvasrefined-streak[data-tier="prism"] .cr-streak-flame,
+.canvasrefined-streak[data-tier="eternal"] .cr-streak-flame {animation: cr-streak-flicker 2.4s ease-in-out infinite;}
+@keyframes cr-streak-flicker {0%,100% {transform: scale(1) rotate(0deg);opacity: 1;}25% {transform: scale(1.06) rotate(-2deg);opacity: .92;}60% {transform: scale(.97) rotate(1.5deg);opacity: 1;}}
+@media (prefers-reduced-motion: reduce) {.canvasrefined-streak .cr-streak-flame {animation: none !important;filter: none !important;} .cr-streak-bar > i {transition: none;}}

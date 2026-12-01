@@ -330,6 +330,7 @@ const defaultOptions = {
         // Quick Links tile icon box size in px.
         "quick_links_icon_size": 36,
         "better_todo": true,
+        "todo_streaks": true,
         "better_sidebar": false,
         "sidebar_scale": 100,
         "bg_opacity": 65,
@@ -480,14 +481,6 @@ function scheduleGridPreviewFollowUp() {
         gridPreviewFollowUpTimer = null;
         updateCardGridPreview();
     }, 800);
-}
-
-function displayErrors() {
-    chrome.storage.local.get("errors", storage => {
-        storage["errors"].forEach(e => {
-            document.querySelector("#error_log_output").value += (e + "\n\n");
-        })
-    });
 }
 
 function displayDarkModeFixUrls() {
@@ -896,18 +889,6 @@ function setupAutoDarkInput(initial, time) {
     });
 }
 
-
-function setupCardLimitSlider(initial) {
-    let el = document.querySelector("#card_limit");
-    el.value = initial;
-    document.querySelector("#card_limit_num").textContent = initial;
-    el.addEventListener("change", (e) => {
-        chrome.storage.sync.set({ "custom_cards": {}, "custom_cards_2": {}, "custom_cards_3": {}, "card_limit": parseInt(e.target.value)});
-    });
-    el.addEventListener("input", (e) => {
-        document.querySelector("#card_limit_num").textContent = e.target.value;
-    })
-}
 
 function setupDashboardMethod(initial) {
     const el = document.getElementById("card_method_dashboard");
@@ -2125,6 +2106,7 @@ async function setup() {
 			"gpa_calc_show_on_hover",
             "todo_hide_feedback",
             "todo_hide_read",
+            "todo_streaks",
 			"todo_full_height",
 			"device_dark",
 			"relative_dues",
@@ -2183,7 +2165,6 @@ async function setup() {
 				tab: ".import-export",
 			},
 			"report-issue-btn": {
-				setup: displayErrors,
 				tab: ".report-issue-container",
 			},
 			"animations-btn": { setup: null, tab: ".animations-container" },
@@ -2236,10 +2217,6 @@ async function setup() {
                 identifier: "card_blur",
                 setup: (initial) => setupRangeSlider("card_blur", "cardBlurSlider", "cardBlurValue", "cardBlurReset", 8, 30, "px", initial),
             },
-			{
-				identifier: "card_limit",
-				setup: (initial) => setupCardLimitSlider(initial),
-			},
 			{
 				identifier: "card_method_dashboard",
 				setup: (initial) => setupDashboardMethod(initial),
@@ -2533,7 +2510,7 @@ async function setup() {
 
     document.querySelectorAll(".tab-btn").forEach(btn => {
         btn.addEventListener("click", () => {
-            if (menu.tabs[btn.id].setup !== null) menu.tabs[btn.id].setup();
+            if (menu.tabs[btn.id].setup) menu.tabs[btn.id].setup();
             document.querySelector(".main").style.display = "none";
             document.querySelector(menu.tabs[btn.id].tab).style.display = "block";
             window.scrollTo(0, 0);
@@ -2552,10 +2529,6 @@ async function setup() {
     applyI18nOverride();
 
     setupFeatureSearch(menu);
-
-    document.querySelector("#inspector-btn").addEventListener("click", async function () {
-        document.querySelector("#inspector-output").textContent = (await sendFromPopup("inspect"))["selectors"];
-    });
 
     document.querySelector("#fix-dm-btn").addEventListener("click", async function () {
         let output = await sendFromPopup("fixdm");
@@ -2582,16 +2555,162 @@ async function setup() {
         })
     });
 
-    document.querySelector("#storage-reset-btn").addEventListener("click", () => {
-        chrome.storage.sync.set(defaultOptions["sync"]);
-        updateStorageUsage();
-    });
+    // Two clicks rather than a native confirm() (a dialog can close the popup and take the
+    // pending write with it). First click warns, second one clears.
+    let resetArmed = false;
+    const resetBtn = document.querySelector("#storage-reset-btn");
+    if (resetBtn) {
+        resetBtn.addEventListener("click", async () => {
+            const status = document.querySelector("#storage-reset-status");
+            const say = (msg) => { if (status) status.textContent = msg; };
+            if (!resetArmed) {
+                resetArmed = true;
+                resetBtn.classList.add("armed");
+                say(getMsg("report_fix_confirm") || "warning: this will clear a lot of info!");
+                setTimeout(() => { resetArmed = false; resetBtn.classList.remove("armed"); say(""); }, 6000);
+                return;
+            }
+            resetArmed = false;
+            resetBtn.classList.remove("armed");
+            chrome.storage.sync.set(defaultOptions["sync"]);
+            try { await chrome.storage.local.remove("planner_cache_v1"); } catch (e) { /* nothing cached */ }
+            await sendFromPopup("clearPlannerCache");
+            updateStorageUsage();
+            say(getMsg("report_fix_done") || "Cleared. Refresh Canvas to see the defaults.");
+        });
+    }
 
     // Bumps the fake-data seed; every open Canvas tab re-shuffles without a reload.
     document.querySelector("#anon-reroll-btn").addEventListener("click", () => {
         chrome.storage.sync.set({ "anon_grade_seed": Math.floor(Math.random() * 1000000) });
         displayAlert(false, getMsg("fake_rerolled") || "Fake classes rerolled.");
     });
+
+    // Report tab layout: one-line rows that expand on demand. The open row is remembered so
+    // returning to the tab lands where the user left off.
+    function setupReportAccordion() {
+        const acc = document.querySelector("#report-accordion");
+        if (!acc) return;
+        const items = [...acc.querySelectorAll(".cr-acc-item")];
+        const setOpen = (item, open) => {
+            item.classList.toggle("open", open);
+            const head = item.querySelector(".cr-acc-head");
+            if (head) head.setAttribute("aria-expanded", open ? "true" : "false");
+        };
+        items.forEach(item => {
+            setOpen(item, false);
+            const head = item.querySelector(".cr-acc-head");
+            if (head) head.addEventListener("click", () => {
+                const willOpen = !item.classList.contains("open");
+                items.forEach(other => setOpen(other, false));   // one panel at a time
+                if (willOpen) setOpen(item, true);
+                chrome.storage.local.set({ "report_open_section": willOpen ? item.dataset.acc : "" });
+            });
+        });
+        chrome.storage.local.get("report_open_section", stored => {
+            const key = stored && stored["report_open_section"];
+            const match = key ? items.find(i => i.dataset.acc === key) : null;
+            if (match) setOpen(match, true);
+        });
+    }
+
+    // Collapsed rows have to be informative on their own, otherwise hiding them just makes
+    // things harder to find.
+    function refreshReportSummaries() {
+        const streakSummary = document.querySelector("#acc-summary-streak");
+        if (streakSummary) {
+            chrome.storage.local.get("cr_streak_v1", stored => {
+                const restores = stored && stored.cr_streak_v1 && Number.isFinite(stored.cr_streak_v1.restores) ? stored.cr_streak_v1.restores : 0;
+                // The collapsed row only shows a counter once there is a counter to show.
+                streakSummary.textContent = restores > 0
+                    ? (getMsg("report_summary_restores") || "Restored {{COUNT}}x").replace("{{COUNT}}", String(restores))
+                    : "";
+            });
+        }
+        const devSummary = document.querySelector("#acc-summary-dev");
+        if (devSummary) {
+            chrome.storage.sync.get("hide_personal_details", sync => {
+                devSummary.textContent = sync && sync.hide_personal_details === true
+                    ? (getMsg("report_state_on") || "On")
+                    : (getMsg("report_state_off") || "Off");
+            });
+        }
+    }
+
+    setupReportAccordion();
+    refreshReportSummaries();
+    chrome.storage.onChanged.addListener((changes, area) => {
+        if ((area === "sync" && changes.hide_personal_details) || (area === "local" && changes.cr_streak_v1)) {
+            refreshReportSummaries();
+        }
+    });
+
+    // Streak repair (report tab). Kept as a pure transform so the rule is easy to read: it
+    // marks the most recent past day that broke the chain, one click per break.
+    function restoreLatestBreak(state, todayKey) {
+        if (!state || typeof state.days !== "object" || !state.days) return { error: "empty" };
+        const missed = Object.keys(state.days)
+            .filter(k => /^\d{4}-\d{2}-\d{2}$/.test(k) && k < todayKey && state.days[k] === "missed")
+            .sort()
+            .pop();
+        if (!missed) return { error: "intact" };
+        state.days[missed] = "done";
+        state.restores = (Number.isFinite(state.restores) ? state.restores : 0) + 1;
+        return { date: missed, state };
+    }
+
+    function popupDayKey(d) {
+        return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+    }
+
+    function updateStreakRestoreUsage() {
+        const usage = document.querySelector("#streak-restore-usage");
+        if (!usage) return;
+        chrome.storage.local.get("cr_streak_v1", stored => {
+            const restores = stored && stored.cr_streak_v1 && Number.isFinite(stored.cr_streak_v1.restores) ? stored.cr_streak_v1.restores : 0;
+            // Nothing to say before the first use: an empty line just adds noise.
+            usage.textContent = restores > 0
+                ? (getMsg("streak_restore_usage") || "Restored {{COUNT}} time(s) so far.").replace("{{COUNT}}", String(restores))
+                : "";
+            usage.style.display = restores > 0 ? "" : "none";
+        });
+    }
+
+    const streakRestoreBtn = document.querySelector("#streak-restore-btn");
+    if (streakRestoreBtn) {
+        // Two clicks rather than a native confirm(): a dialog can dismiss the popup and take
+        // the pending storage write with it.
+        let armedFor = "";
+        streakRestoreBtn.addEventListener("click", async () => {
+            const status = document.querySelector("#streak-restore-status");
+            const setStatus = (msg) => { if (status) status.textContent = msg; };
+            const stored = await chrome.storage.local.get("cr_streak_v1");
+            const current = stored && stored.cr_streak_v1;
+            // Work on a copy: nothing is persisted until the second click.
+            const probe = restoreLatestBreak(current ? JSON.parse(JSON.stringify(current)) : current, popupDayKey(new Date()));
+            if (probe.error === "empty") {
+                armedFor = "";
+                setStatus(getMsg("streak_restore_empty") || "No streak history yet - open Canvas once so tracking can start.");
+                return;
+            }
+            if (probe.error === "intact") {
+                armedFor = "";
+                setStatus(getMsg("streak_restore_intact") || "Nothing to restore - your streak has no missed day.");
+                return;
+            }
+            const pretty = new Date(probe.date + "T12:00:00").toLocaleDateString(undefined, { month: "short", day: "numeric" });
+            if (armedFor !== probe.date) {
+                armedFor = probe.date;
+                setStatus((getMsg("streak_restore_confirm") || "Click Go again to mark {{DATE}} as completed and reconnect the streak.").replace("{{DATE}}", pretty));
+                return;
+            }
+            armedFor = "";
+            await chrome.storage.local.set({ cr_streak_v1: probe.state });
+            setStatus((getMsg("streak_restored") || "Restored {{DATE}}.").replace("{{DATE}}", pretty));
+            updateStreakRestoreUsage();
+        });
+        updateStreakRestoreUsage();
+    }
 
     // Key must stay in sync with PLANNER_CACHE_KEY in content.js.
     document.querySelector("#planner-cache-clear-btn").addEventListener("click", async () => {
@@ -2634,6 +2753,11 @@ async function setup() {
         set("#storage-usage-sync", syncBytes == null ? getMsg("storage_unknown", "unknown") : formatStorageBytes(syncBytes) + getMsg("storage_quota_100kb", " of 100 KB quota"));
 
         const cacheBytes = await storageBytesInUse(chrome.storage.local, "planner_cache_v1");
+        const storageSummary = document.querySelector("#acc-summary-storage");
+        if (storageSummary) {
+            storageSummary.textContent = (syncBytes == null ? "?" : formatStorageBytes(syncBytes))
+                + " · " + (cacheBytes == null ? getMsg("storage_empty", "empty") : formatStorageBytes(cacheBytes));
+        }
         let cacheText = getMsg("storage_empty", "empty");
         if (cacheBytes) {
             try {
