@@ -434,11 +434,20 @@
     "dark_mode": {
         "message": "Dark mode"
     },
+    "dark_mode_auto_off": {
+        "message": "auto mode off"
+    },
     "dark_mode_fixer": {
         "message": "Dark Mode Fixer (Beta)"
     },
     "dark_mode_fixer_text": {
         "message": "This Will Try To Fix Any Dark Mode Gaps On The Current Page."
+    },
+    "dark_mode_off": {
+        "message": "Dark mode off"
+    },
+    "dark_mode_on": {
+        "message": "Dark mode on"
     },
     "dark_pink": {
         "message": "Pink\n By Sayde"
@@ -1455,7 +1464,7 @@
         "message": "Enable Quiz Safe Mode"
     },
     "quiz_safe_desc": {
-        "message": "This extension hasn't been 100% approved for quizzes. Some features may interfere with quiz functionality. Enable Quiz Safe Mode to temporarily disable visual changes?"
+        "message": "Some teachers consider extensions a risk during quizzes. Quiz Safe Mode turns off backgrounds, the custom sidebar, fonts, animations, custom CSS, personal-details hiding, global search, reminders and Grade Analytics on quiz pages. Dark mode stays on."
     },
     "quiz_safe_info_label": {
         "message": "Quiz Safe Mode info"
@@ -1464,7 +1473,7 @@
         "message": "Quiz Safe Mode"
     },
     "quiz_safe_mode_desc": {
-        "message": "Turns off most Canvas Refined features on quiz pages so you get the default Canvas quiz experience"
+        "message": "On quiz pages everything visual steps aside: background, better sidebar, fonts, animations, custom CSS, notes suppressor, personal-details hiding, global search, reminders and Grade Analytics. Dark mode stays on."
     },
     "quiz_safe_title": {
         "message": "Canvas Refined — Quiz Safe Mode"
@@ -1702,6 +1711,9 @@
     },
     "showing_submissions": {
         "message": "Showing your latest 3 submissions"
+    },
+    "shortcut": {
+        "message": "Shortcut"
     },
     "never_show_updates": {
         "message": "Never show these ever again"
@@ -2227,5 +2239,8 @@
     },
     "cr_hm_no_subs": {
         "message": "No submissions recorded yet."
+    },
+    "quiz_safe_tool_blocked": {
+        "message": "Quiz Safe Mode is on for this page, so this tool is disabled here."
     }
 }

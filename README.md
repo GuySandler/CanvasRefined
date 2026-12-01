@@ -32,6 +32,7 @@ The original introduces improvements to the Canvas user interface:
 
 - Fully customizable dark mode (choose from premade options or manually edit dark mode)
 - Automatic scheduling for dark mode
+- Dark mode keyboard shortcut (Ctrl+Shift+L, Cmd+Shift+L on macOS)
 - Dashboard card color palletes
 - Themes created by users (broken due to fork)
 - Assignments due list
@@ -64,7 +65,7 @@ Canvas Refined adds more with more to come! (This list will no longer be updated
 - NEW Better todo list
 - Better sidebar
 - Grade analytics and history
-- Quiz safe mode
+- Quiz safe mode (quiz pages stay stock Canvas: no custom background/sidebar/fonts/animations/custom CSS, no personal-details hiding, global search, reminders or Grade Analytics; dark mode stays on)
 - Global Canvas Search (search modules & assignments across all courses; Ctrl/Cmd+K)
 - Simplified UI
   - Some options won't show up when not needed

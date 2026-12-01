@@ -85,6 +85,11 @@ h2 {margin-top: 20px;font-weight:600}
 .import-status.good {color: #46b246;}
 .option-name {font-weight: 600}
 .sub-text {font-size: 12px;color: #c7c7c7}
+/* Dark mode shortcut: reuses .cr-info-bubble (dot + hover/focus bubble) further down. */
+.cr-shortcut-line kbd {font: inherit;font-size: 11px;font-weight: 600;color: #fff;background: rgba(255,255,255,0.1);border: 1px solid rgba(255,255,255,0.18);border-radius: 4px;padding: 1px 5px;}
+/* The dark mode row is near the top of the popup, so its bubble opens downward instead
+   of over the header (the other .cr-info-bubble users sit low enough to open upward). */
+.cr-info-bubble-below .cr-info-bubble-text {top: calc(100% + 8px);bottom: auto;left: -6px;transform: none;}
 /* Animations tab: contributor credits */
 .anim-credits {margin-top: 4px;}
 .anim-credits-list {list-style: none; margin: 4px 0 0 0; padding: 0; font-size: 12px; color: #c7c7c7;}

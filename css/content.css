@@ -259,8 +259,10 @@
     border: 1px solid #d4a017;
     border-left: 4px solid #d4a017;
     border-radius: 6px;
-    background: #fff8e1;
-    color: #333;
+    /* Amber stays amber; the surfaces follow the user's theme so this does not glare on a
+       dark quiz page (the banner only shows on pre-take pages, where dark mode is still on). */
+    background: color-mix(in srgb, #d4a017 12%, var(--bcbackground-0, #fff8e1));
+    color: var(--bctext-0, #333);
     font-family: inherit;
     font-size: 14px;
     line-height: 1.45;
@@ -270,7 +272,7 @@
     font-weight: 700;
     font-size: 15px;
     margin-bottom: 6px;
-    color: #7a5a00;
+    color: color-mix(in srgb, #d4a017 80%, var(--bctext-0, #7a5a00));
 }
 .canvasrefined-quiz-safe-info { margin: 0 0 10px; }
 .canvasrefined-quiz-safe-row {
@@ -290,15 +292,15 @@
 .canvasrefined-quiz-safe-toggle-label { font-weight: 600; }
 .canvasrefined-quiz-safe-dismiss {
     margin-left: auto;
-    background: #f5f5f5;
-    border: 1px solid #c7cdd1;
+    background: var(--bcbackground-2, #f5f5f5);
+    border: 1px solid var(--bcborders, #c7cdd1);
     border-radius: 6px;
     padding: 4px 10px;
     cursor: pointer;
     font-size: 13px;
-    color: #000 !important;
+    color: var(--bctext-0, #000) !important;
 }
-.canvasrefined-quiz-safe-dismiss:hover { background: #ececec; }
+.canvasrefined-quiz-safe-dismiss:hover { background: color-mix(in srgb, var(--bctext-0, #000) 8%, var(--bcbackground-2, #ececec)); }
 
 .canvasrefined-gs-nav-item { list-style: none; }
 .canvasrefined-gs-nav-item .ic-app-header__menu-list-link { cursor: pointer; }
@@ -809,3 +811,12 @@ input.cr-gpa-input[type="text"]:focus-visible {outline:none !important;box-shado
 html.cr-admire-mode {overflow:hidden !important;}
 .cr-admire-fade {transition:opacity .3s ease !important;}
 .cr-admire-hidden {opacity:0 !important;pointer-events:none !important;}
+
+/* Dark mode keyboard shortcut confirmation. Bottom center keeps it clear of the
+   overlay buttons in the bottom right; it never takes pointer input. */
+#canvasrefined-darkmode-toast {position:fixed;left:50%;bottom:24px;z-index:9998;display:flex;align-items:center;gap:9px;max-width:min(360px,80vw);padding:9px 15px;border-radius:999px;background:rgba(24,24,24,0.92);color:#f5f5f5;font-size:13px;font-weight:600;line-height:1.2;box-shadow:0 6px 20px rgba(0,0,0,0.35);opacity:0;transform:translate(-50%,8px);transition:opacity .16s ease,transform .16s ease;pointer-events:none;}
+#canvasrefined-darkmode-toast.canvasrefined-darkmode-toast-visible {opacity:1;transform:translate(-50%,0);}
+/* Pill dot doubles as the state indicator: warm for dark, light for light. */
+#canvasrefined-darkmode-toast::before {content:"";flex:0 0 auto;width:9px;height:9px;border-radius:50%;background:#c7cdd1;}
+#canvasrefined-darkmode-toast[data-dark="true"]::before {background:#56caf0;box-shadow:0 0 0 3px rgba(86,202,240,0.18);}
+@media (prefers-reduced-motion: reduce) {#canvasrefined-darkmode-toast {transition:none;}}

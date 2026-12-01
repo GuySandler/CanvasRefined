@@ -80,6 +80,14 @@ function setupNavigationListener() {
         const next = window.location.pathname;
         if (next === current_page) return;
         current_page = next;
+        // Canvas keeps this JS context alive across SPA navigation, so data fetched on the
+        // first page load outlives it. Grades move when work is submitted or graded, so
+        // drop them here: the next dashboard render refetches instead of repainting the
+        // score from hours ago (which is why a full reload used to "fix" the badges).
+        invalidateGrades();
+        // Treat the next dashboard mount as new even when Canvas reuses its card nodes, so
+        // the badges re-render with the fresh data instead of keeping the old ones.
+        lastDashboardCardSignature = null;
         watchSequenceFooter();
         applyHideSidebar();
         applyHideAssignmentSidebar();
@@ -99,6 +107,25 @@ function setupNavigationListener() {
         };
     }
     window.addEventListener("popstate", update);
+
+    // A dashboard tab can sit open for hours while work behind it gets graded, and neither a
+    // navigation nor a settings change re-renders it. Refresh the badges when the data has
+    // aged out, on a visibility change and on a slow timer: insertGrades() -> getGrades()
+    // only issues a request once the cached response is actually stale.
+    const refreshStaleGrades = () => {
+        if (document.hidden) return;
+        if (quizSafeModeActive()) return;
+        // Also matches a course home page that shows the same card grid.
+        if (!isDashboardPage()) return;
+        if (options.dashboard_grades !== true && options.gpa_calc !== true) return;
+        if (Date.now() - gradesFetchedAt < GRADES_MAX_AGE_MS) return;
+        invalidateGrades();
+        insertGrades();
+    };
+    document.addEventListener("visibilitychange", () => {
+        if (!document.hidden) refreshStaleGrades();
+    });
+    setInterval(refreshStaleGrades, 120 * 1000);
 }
 
 function getCurrentCourseId() {
@@ -151,8 +178,11 @@ function updateTodoSidebarVisibility() {
 }
 
 // Quiz pages: /courses/123/quizzes/456 and .../456/take.
+function isQuizPath(path) {
+    return /^\/courses\/\d+\/quizzes\/\d+(?:\/|$)/.test(path || "");
+}
 function isQuizPage() {
-    return /^\/courses\/\d+\/quizzes\/\d+(?:\/|$)/.test(current_page);
+    return isQuizPath(current_page);
 }
 function isQuizTakePage() {
     return /^\/courses\/\d+\/quizzes\/\d+\/take(?:\/|$)/.test(current_page);
@@ -162,8 +192,33 @@ function isQuizPreTakePage() {
 }
 // Quiz safe mode: opted-in features are off on quiz pages.
 function quizSafeModeActive() {
-    return isQuizPage() && options.quiz_safe_mode === true;
+    if (options.quiz_safe_mode !== true) return false;
+    // Read the URL live: current_page lags a redirect by a tick, and this decides whether
+    // we touch a quiz page at all (same defensive read as the global search shortcut).
+    return isQuizPath((window.location && window.location.pathname) || current_page);
 }
+
+/*
+Quiz Safe Mode keeps quiz pages (course quiz + /take) stock Canvas. Every feature that
+injects UI, CSS, observers, keybindings or network traffic checks quizSafeModeActive() in
+its own entry point (not at the call site, because applyOptionsChanges re-invokes the same
+functions on every toggle). What it silences:
+
+  layout   custom background, better sidebar (+ mobile/nav styles), sidebar hiding,
+           sequence-footer hiding, "hide new Canvas button", footer removal
+  styling  custom font, aesthetic tweaks incl. custom CSS, notes suppressor, animations,
+           todo alternate colours
+  privacy  personal-details anonymization, course-image hiding
+  tools    global search (button + Ctrl/Cmd+K), assignment reminders, Grade Analytics,
+           Canvas API/planner fetches, the dashboard/assignment-nav observers, favicon
+           recolouring, popup actions (inspect/fix dark mode, card colours, celebration
+           preview), the Ctrl/Cmd+Shift+L dark shortcut
+  dark     dark mode itself stays on (repainting mid-exam disrupts more than it helps), but
+           its gap fixer, submission-tray watcher, iframe injection and auto schedule stop
+
+Deliberate exceptions: the quiz safe mode banner (pre-take pages only, it is this feature's
+own UI) and the Canvas-detection probe, which is how the extension knows it should run.
+*/
 
 // Read the URL live: SPA navigation can leave current_page stale.
 function getSubmissionAssignmentLink() {
@@ -372,7 +427,8 @@ function isAssignmentPage() {
 // CSS-only hiding: survives re-renders and toggles back instantly.
 function applyHideSequenceFooter() {
     let style = document.getElementById("canvasrefined-hide-sequence-footer");
-    if (options.hide_sequence_footer === true) {
+    // Quiz safe mode: Canvas' sequence footer is part of the quiz page chrome.
+    if (options.hide_sequence_footer === true && !quizSafeModeActive()) {
         if (!style) {
             style = document.createElement("style");
             style.id = "canvasrefined-hide-sequence-footer";
@@ -450,6 +506,9 @@ function maintainAssignmentNavButtons() {
 }
 
 function watchSubmissionPageButton() {
+    // Quiz safe mode: the buttons only ever apply to submission/assignment pages, so the
+    // document-wide observer had no business running on an exam page.
+    if (quizSafeModeActive()) return;
     if (submissionPageButtonObserver) return;
     maintainAssignmentNavButtons();
     submissionPageButtonObserver = new MutationObserver(maintainAssignmentNavButtons);
@@ -468,7 +527,8 @@ function watchNewCanvasButton() {
         newCanvasButtonObserver.disconnect();
         newCanvasButtonObserver = null;
     }
-    if (options.hide_new_canvas !== true) return;
+    // Quiz safe mode: Canvas' own buttons stay where Canvas put them.
+    if (options.hide_new_canvas !== true || quizSafeModeActive()) return;
     removeNewCanvasButton();
     let newCanvasButtonScheduled = false;
     newCanvasButtonObserver = new MutationObserver((mutationList) => {
@@ -930,6 +990,13 @@ function setSidebarExpandedState(mode, expanded) {
 
 let assignments = null;
 let grades = null;
+// When the request behind `grades` started, and whether a navigation invalidated it.
+// Canvas keeps one JS context across SPA navigation and recomputes course scores
+// server-side, so a promise resolved at page load used to feed every later dashboard
+// render: the badge showed an old score until a full reload.
+let gradesFetchedAt = 0;
+let gradesStale = true;
+const GRADES_MAX_AGE_MS = 60 * 1000;
 let announcements = [];
 let completed = [];
 let assignmentsDue = [];
@@ -1109,6 +1176,13 @@ function stopEntrance() {
 
 function applyAnimationSettings() {
     const root = document.documentElement;
+    // Quiz safe mode: no entrance ripple and no hover/lift effects during an exam.
+    if (quizSafeModeActive()) {
+        Object.values(ANIMATION_CLASSES).forEach((className) => root.classList.remove(className));
+        stopEntrance();
+        console.log("[Canvas Refined] animations: off (quiz safe mode)");
+        return;
+    }
     const enabled = [];
     Object.entries(ANIMATION_CLASSES).forEach(([key, className]) => {
         if (key === "cr_anim_entrance" || key === "cr_anim_stagger") return; // handled below
@@ -1241,8 +1315,12 @@ function createReminder(reminder, location) {
 }
 
 async function reminderWatch() {
-    const sync = await chrome.storage.sync.get("remind");
-    if (sync["remind"] !== true) {
+    // quiz_safe_mode is read here too: reminder mode (an unsaved Canvas domain) never loads
+    // the full option set, so options.quiz_safe_mode would not be known yet.
+    const sync = await chrome.storage.sync.get(["remind", "quiz_safe_mode"]);
+    const quizSafe = isQuizPage() && sync["quiz_safe_mode"] === true;
+    // Quiz safe mode: no assignment popups over a quiz page.
+    if (sync["remind"] !== true || quizSafe) {
         if (document.getElementById("canvasrefined-reminders")) document.getElementById("canvasrefined-reminders").style.display = "none";
         return;
     }
@@ -1264,6 +1342,8 @@ async function reminderWatch() {
 }
 
 function updateReminders() {
+    // Quiz safe mode: no reminder bookkeeping (and no planner fetch) during an exam.
+    if (quizSafeModeActive()) return;
     if (!assignments || typeof assignments.then !== "function") return;
     const fiveDays = 1000 * 60 * 60 * 24 * 5;
     const now = (new Date()).getTime();
@@ -1284,6 +1364,8 @@ function updateReminders() {
 }
 
 function showExampleReminder() {
+    // Quiz safe mode: the preview must not pop up over a quiz page.
+    if (quizSafeModeActive()) return;
     const location = document.getElementById("canvasrefined-reminders") || makeElement("div", document.body, { "id": "canvasrefined-reminders" });
     if (options.remind !== true) {
         location.remove();
@@ -1302,6 +1384,131 @@ try {
 } catch (e) {
     console.warn("[Canvas Refined] could not inject animations stylesheet", e);
 }
+
+/*
+Dark mode keyboard shortcut: Ctrl+Shift+L (Cmd+Shift+L on macOS).
+
+A plain capture-phase keydown listener, the same mechanism as global search's Ctrl+K.
+Deliberately NOT a manifest "commands" accelerator: a browser-level binding is consumed
+before the page ever sees the key, so when Chrome refuses to hand out the combo (another
+extension already owns it) that extension swallows the press and nothing happens at all,
+with no way for the page to tell. In-page, the only thing that can steal the key is the
+site itself.
+
+The flip itself is one storage.sync write, and every open Canvas tab repaints through
+applyOptionsChanges -> toggleDarkMode(): no reload, no flash. It lives here rather than in
+the background worker because only the page knows which way to toggle - with device_dark
+on, dark follows prefers-color-scheme and the stored flag is not what the user sees.
+*/
+let crExtensionActive = false;
+let crDarkModeToastTimer = null;
+let crShortcutBusy = false;
+let crShortcutPending = false;
+
+// device_dark follows the OS; otherwise the stored flag is the truth.
+function crPrefersDarkScheme() {
+    try { return window.matchMedia("(prefers-color-scheme: dark)").matches; } catch (e) { return false; }
+}
+
+function crDarkModeShowing(sync) {
+    if (sync && sync.device_dark === true) return crPrefersDarkScheme();
+    return !!(sync && sync.dark_mode === true);
+}
+
+function crToggleDarkModeShortcut() {
+    // Serialize writes: a press that lands during the storage round trip would read the
+    // same stale value and write the same target, so it is queued instead of applied.
+    if (crShortcutBusy) {
+        crShortcutPending = true;
+        return;
+    }
+    crShortcutBusy = true;
+    // Read storage rather than options: the shortcut also fires on pages where the
+    // extension never finished starting (or never started, e.g. an unsaved domain).
+    chrome.storage.sync.get(["dark_mode", "device_dark", "auto_dark"], (sync) => {
+        const next = !crDarkModeShowing(sync);
+        const payload = { dark_mode: next };
+        // A manual toggle has to stick: device_dark would keep overriding it, and the
+        // auto_dark timer rewrites dark_mode on its next minute tick.
+        if (sync.device_dark === true) payload.device_dark = false;
+        if (sync.auto_dark === true) payload.auto_dark = false;
+        // Say so in the toast: dropping someone's schedule without a word is worse
+        // than the extra clause.
+        const droppedAuto = payload.device_dark === false || payload.auto_dark === false;
+        chrome.storage.sync.set(payload, () => {
+            crShortcutBusy = false;
+            // Quiz safe mode promises a stock Canvas exam page: flip the setting, but
+            // do not drop an overlay on top of a quiz. Elsewhere on the web only a
+            // dropped schedule is worth a toast, being the sole evidence of it.
+            if (!quizSafeModeActive() && (crExtensionActive || droppedAuto)) {
+                crShowDarkModeToast(next, droppedAuto);
+            }
+            // Apply a press that arrived mid-write now that the value has landed.
+            if (crShortcutPending) {
+                crShortcutPending = false;
+                crToggleDarkModeShortcut();
+            }
+        });
+    });
+}
+
+// Short, self-expiring confirmation: the stylesheet swap is instant, so on a page with
+// few dark mode surfaces the toggle would otherwise look like it did nothing.
+function crShowDarkModeToast(darkOn, droppedAuto) {
+    const host = document.body || document.documentElement;
+    if (!host) return;
+    // A fresh node every time: a live region is only announced once it exists, and the
+    // text must not linger in the page (find-in-page, select-all, screen readers) after
+    // it has faded out.
+    document.getElementById("canvasrefined-darkmode-toast")?.remove();
+    clearTimeout(crDarkModeToastTimer);
+
+    const toast = document.createElement("div");
+    toast.id = "canvasrefined-darkmode-toast";
+    toast.setAttribute("role", "status");
+    toast.setAttribute("aria-live", "polite");
+    toast.dataset.dark = darkOn ? "true" : "false";
+    host.appendChild(toast);
+
+    let label = darkOn
+        ? (chrome.i18n.getMessage("dark_mode_on") || "Dark mode on")
+        : (chrome.i18n.getMessage("dark_mode_off") || "Dark mode off");
+    if (droppedAuto) label += " - " + (chrome.i18n.getMessage("dark_mode_auto_off") || "auto mode off");
+    toast.textContent = label;
+
+    // Next frame, so the fade actually starts from the hidden state.
+    requestAnimationFrame(() => {
+        if (toast.isConnected) toast.classList.add("canvasrefined-darkmode-toast-visible");
+    });
+    crDarkModeToastTimer = setTimeout(() => toast.remove(), 1800);
+    console.log("[Canvas Refined] dark mode shortcut ->", label);
+}
+
+const CR_DARK_SHORTCUT_KEY = "l";
+
+function crIsEditableTarget(el) {
+    if (!el || !el.tagName) return false;
+    const tag = el.tagName.toLowerCase();
+    if (tag === "input" || tag === "textarea" || tag === "select") return true;
+    return el.isContentEditable === true;
+}
+
+function crOnDarkShortcutKey(e) {
+    if (!e.key || e.key.toLowerCase() !== CR_DARK_SHORTCUT_KEY) return;
+    if (!e.shiftKey || e.altKey) return;
+    // Cmd on macOS stands in for Ctrl.
+    if (!e.ctrlKey && !e.metaKey) return;
+    // Quiz safe mode: leave the chord to the page rather than swallowing it in capture
+    // phase. The theme can still be flipped from the popup.
+    if (quizSafeModeActive()) return;
+    // Typing wins: never eat a character someone is entering in an editor or a form.
+    if (crIsEditableTarget(e.target)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    crToggleDarkModeShortcut();
+}
+
+document.addEventListener("keydown", crOnDarkShortcutKey, true);
 
 // Canvas detection: empty list auto-adds the first canvas, otherwise ask once per domain.
 isDomainCanvasPage();
@@ -1534,8 +1741,11 @@ function showCanvasPrompt(courses) {
 }
 
 function startExtension() {
+    crExtensionActive = true;
     // run first so a crash below can't block it
     const removeFooter = () => {
+        // Quiz safe mode: Canvas' own footer stays on a quiz page.
+        if (quizSafeModeActive()) return;
         const footer = document.querySelector('footer#footer.ic-app-footer, footer#footer');
         if (footer) footer.remove();
     };
@@ -1549,7 +1759,8 @@ function startExtension() {
             removeFooter();
         });
     });
-    footerObserver.observe(document.documentElement, { childList: true, subtree: true });
+    // No point running a document-wide observer for a footer we are not allowed to touch.
+    if (!quizSafeModeActive()) footerObserver.observe(document.documentElement, { childList: true, subtree: true });
 
     // Watchers start before the async storage callbacks, so a later throw can't block them.
     setupNavigationListener();
@@ -1635,6 +1846,10 @@ function applyOptionsChanges(changes) {
 			case "device_dark":
 				toggleDarkMode();
 				applyTodoAlternateColors();
+				// Widgets are plain CSS (they read --bc* from :root), so the stylesheet swap above
+				// restyles them. Canvas-drawn charts are the exception: they resolve their ink
+				// colour with getComputedStyle at paint time, so they need an explicit redraw.
+				if (gradeAnalyticsActive() && gaOpen && gaData) renderGradeAnalytics();
 				if (options.todo_ignore_card_colors && options.better_todo && document.getElementById("better-todo-main")) {
 					clearTodoList();
 					createTodoSections(document.querySelector("#canvasrefined-todo-list"));
@@ -1973,7 +2188,8 @@ function applyOptionsChanges(changes) {
 			case "better_todo":
 				if (options.better_todo) {
 					setupBetterTodo();
-				} else {
+				} else if (!isQuizTakePage()) {
+					// A live attempt is not worth reloading for a toggle that cannot show there.
 					window.location.reload();
 				}
                     break;
@@ -1998,7 +2214,7 @@ function applyOptionsChanges(changes) {
                 }
 			case "better_sidebar":
 				// Either direction reloads for a clean mount; the old-value guard prevents a reload loop.
-				if (changes["better_sidebar"]?.oldValue !== options.better_sidebar) {
+				if (changes["better_sidebar"]?.oldValue !== options.better_sidebar && !isQuizTakePage()) {
 					window.location.reload();
 					break;
 				}
@@ -2017,8 +2233,10 @@ function applyOptionsChanges(changes) {
                 if (gradeAnalyticsActive() && gaOpen && gaData) renderGradeAnalytics();
                 break;
             case "quiz_safe_mode":
-                // Feature gating changes on quiz pages; reload to apply cleanly.
-                if (isQuizPage()) window.location.reload();
+                // Feature gating changes on quiz pages; reload to apply cleanly. Never
+                // during an attempt: rebuilding the page mid-exam is worse than the new
+                // setting simply landing on the next page load.
+                if (isQuizPage() && !isQuizTakePage()) window.location.reload();
                 break;
             case "notes_suppressor":
                 applyNotesSuppressor();
@@ -2079,7 +2297,11 @@ function ensureBetterSidebar() {
 
 async function applyCustomBackground() {
     // Quiz safe mode: leave the background untouched.
-    if (quizSafeModeActive()) return;
+    if (quizSafeModeActive()) {
+        document.getElementById("canvasrefined-background")?.remove();
+        hasActiveBackground = false;
+        return;
+    }
     let style = document.querySelector("#canvasrefined-background") || document.createElement('style');
     style.id = "canvasrefined-background";
 
@@ -2522,6 +2744,9 @@ function syncDashboardLoadingState() {
     dc.classList.toggle("cr-loading", !hasRealCards);
 }
 function checkDashboardReady() {
+    // Quiz safe mode: nothing here can match a quiz page (no #DashboardCard_Container), so
+    // skip installing the document-wide observer in the first place.
+    if (quizSafeModeActive()) return;
     const isDashboard = () => current_page == "/" || current_page == "" || /^\/courses\/(\d+)(?:\/|$)/.test(current_page);
 
     const callback = (mutationList) => {
@@ -2613,7 +2838,11 @@ function recieveMessage(request, sender, sendResponse) {
                 getCards().then(() => sendResponse(true)).catch(() => sendResponse(true));
             }
             return true; // keep the message channel open for async sendResponse
-        case ("setcolors"): changeColorPreset(request.options); sendResponse(true); break;
+        case ("setcolors"): {
+            // Quiz safe mode: popup actions must not restyle a quiz page.
+            if (quizSafeModeActive()) { sendResponse(false); break; }
+            changeColorPreset(request.options); sendResponse(true); break;
+        }
         case ("getcolors"): getCardColors().then(colors => sendResponse(colors)); return true; // keep the message channel open for async sendResponse
         case ("getGridCardCount"): {
             // Only cards actually rendered and not display:none occupy grid cells; null = no dashboard here.
@@ -2627,9 +2856,14 @@ function recieveMessage(request, sender, sendResponse) {
             }
             break;
         }
-        case ("inspect"): sendResponse(inspectDarkMode(true)); break;
-        case ("previewCelebration"): sendResponse(runCelebrationPreview()); break;
-        case ("fixdm"): sendResponse(runDarkModeFixer(true)); break;
+        // Dark mode inspector/fixer rewrite inline styles across every element, and the
+        // celebration preview injects confetti over the page: none of that on a quiz page.
+        // The inspector's reply is printed verbatim by the popup, so it explains itself.
+        case ("inspect"): sendResponse(quizSafeModeActive()
+            ? { "selectors": chrome.i18n.getMessage("quiz_safe_tool_blocked") || "Quiz Safe Mode is on for this page, so this tool is disabled here.", "time": 0 }
+            : inspectDarkMode(true)); break;
+        case ("previewCelebration"): if (quizSafeModeActive()) { sendResponse(false); break; } sendResponse(runCelebrationPreview()); break;
+        case ("fixdm"): sendResponse(quizSafeModeActive() ? { "path": "canvasrefined-none", "time": "" } : runDarkModeFixer(true)); break;
 		case ("updateBackground"): applyCustomBackground(); sendResponse(true); break;
         case ("clearPlannerCache"):
             // Clear planner cache: refetch and re-render every consumer in this tab.
@@ -4647,7 +4881,11 @@ function todoFilterCourseName(courseId) {
 const TODO_ALT_ICON_COLOR = "#ffffff";
 let todoAltStyleEl = null;
 function applyTodoAlternateColors() {
-    const altOn = options.todo_alternate_colors === true && options.dark_mode !== true;
+    // Quiz safe mode: the todo sidebar cannot render here, so don't inject the stylesheet -
+    // but if a previous render left one behind, correct it instead of leaving it undefined.
+    const quizSafe = quizSafeModeActive();
+    if (quizSafe && !todoAltStyleEl) return;
+    const altOn = options.todo_alternate_colors === true && options.dark_mode !== true && !quizSafe;
     const color = altOn ? TODO_ALT_ICON_COLOR : "var(--bctext-0)";
     if (!todoAltStyleEl) {
         todoAltStyleEl = document.createElement("style");
@@ -6060,7 +6298,7 @@ function applySidebarScaleStyles(sidebarList) {
 function setupMobileNavStyle() {
     let style = document.getElementById("canvasrefined-mobile-nav") || document.createElement("style");
     style.id = "canvasrefined-mobile-nav";
-    if (!options.better_sidebar) {
+    if (!options.better_sidebar || quizSafeModeActive()) {
         style.remove();
         return;
     }
@@ -6171,6 +6409,9 @@ function applyBetterSidebarContentPanel() {
 }
 
 async function setupBetterSidebar(mode = getSidebarLayoutMode()) {
+    // Quiz safe mode: keep Canvas' sidebar. ensureBetterSidebar checks this too; the guard
+    // lives here as well so a future direct call cannot bypass safe mode.
+    if (quizSafeModeActive()) return;
     if (!options.better_sidebar) return;
     if (document.querySelector('#better-sidebar-container')) return;
     let wrapper = document.querySelector("#wrapper");
@@ -6907,23 +7148,11 @@ const BC_DARK_DEFAULTS = {
     "sidebar-text": "#f5f5f5"
 };
 
-function generateWidgetDarkCSS() {
-    const preset = options.dark_preset || BC_DARK_DEFAULTS;
-    let css = "/* CanvasRefined widgets always use dark mode colors */\n";
-    css += ".canvasrefined-widget-card,\n";
-    css += ".canvasrefined-dashboard-notes,\n";
-    css += ".canvasrefined-gpa-card,\n";
-    css += ".canvasrefined-gpa,\n";
-    css += "#canvasrefined-gpa-modal,\n";
-    css += ".cr-gpa-modal,\n";
-    css += ".canvasrefined-widget-slot {\n";
-    Object.keys(preset).forEach((key) => {
-        css += "    --bc" + key + ": " + preset[key] + ";\n";
-    });
-    css += "}\n";
-    return css;
-}
-
+// CanvasRefined widgets (cards, notes, GPA, quick links, heatmap, timers) get their
+// --bc* palette from :root instead of a palette of their own: that is what makes them
+// follow a dark mode toggle (and the theme preset, and prefers-color-scheme under
+// device_dark) the same way the rest of the page does. They used to be pinned to the dark
+// preset at all times, which is why the toggle left them on the old palette.
 function generateDarkModeCSS() {
     let css = ":root{\n";
     Object.keys(BC_LIGHT_DEFAULTS).forEach((key) => {
@@ -6931,17 +7160,16 @@ function generateDarkModeCSS() {
     });
     css += "}\n\n";
 
-    css += generateWidgetDarkCSS() + "\n";
-
     const darkOn = options.dark_mode === true || options.device_dark === true;
     if (!darkOn) return css;
 
     let darkBlock = ":root{\n";
-    if (options.dark_preset) {
-        Object.keys(options.dark_preset).forEach((key) => {
-            darkBlock += "    --bc" + key + ": " + options.dark_preset[key] + ";\n";
-        });
-    }
+    // A missing preset still has to go dark: fall back to the built-in palette rather than
+    // leaving --bc* on Canvas' light defaults while DARKMODE_CSS paints everything else.
+    const preset = options.dark_preset || BC_DARK_DEFAULTS;
+    Object.keys(preset).forEach((key) => {
+        darkBlock += "    --bc" + key + ": " + preset[key] + ";\n";
+    });
     darkBlock += "}\n\n";
     darkBlock += DARKMODE_CSS;
 
@@ -7038,7 +7266,7 @@ function toggleDarkMode() {
     style.textContent = css;
     style.className = darkOn ? "canvasrefined-darkmode-enabled" : "";
     darkStyleInserted = true;
-    if (darkOn) {
+    if (darkOn && !quizSafeModeActive()) {
         setupSubmissionTrayWatcher();
     } else {
         teardownSubmissionTrayFixes();
@@ -7056,6 +7284,8 @@ function runDarkModeFixer(override = false) {
 }
 
 function autoDarkModeCheck() {
+    // Quiz safe mode: do not repaint the page on a schedule in the middle of an exam.
+    if (quizSafeModeActive()) return;
     let date = new Date();
     let currentHour = date.getHours();
     let currentMinute = date.getMinutes();
@@ -7096,7 +7326,9 @@ let iframeObserver;
 function runiframeChecker() {
     if (current_page === "/" || current_page === "") return;
 
-    if (options.dark_mode !== true) {
+    // Quiz safe mode: nothing of ours goes inside a quiz page's iframes (question content,
+    // New Quizzes, proctoring and so on) - the same reason dark mode's fixer is skipped.
+    if (options.dark_mode !== true || quizSafeModeActive()) {
         if (iframeObserver) iframeObserver.disconnect();
         document.querySelectorAll('iframe').forEach((frame) => {
             if (frame.contentDocument && frame.contentDocument.documentElement && frame.contentDocument.documentElement.querySelector('#darkcss')) {
@@ -7485,7 +7717,8 @@ function anonymizePersonalDetails(root = document) {
 
 // hide course images via a style element so unchecking restores instantly
 function applyCourseImageHiding() {
-    const on = options.hide_course_images === true;
+    // Quiz safe mode: course images are part of Canvas' own page, leave them be.
+    const on = options.hide_course_images === true && !quizSafeModeActive();
     let style = document.getElementById("canvasrefined-hide-course-images");
     if (on && !style) {
         style = document.createElement("style");
@@ -7505,6 +7738,17 @@ let personalDetailsObserver = null;
 let anonPassScheduled = false;
 
 function setupPersonalDetailsHiding() {
+    // Quiz safe mode: Canvas' own names, images and feedback text stay untouched. A quiz
+    // page already reloads when the toggle changes, so this also covers the way back.
+    if (quizSafeModeActive()) {
+        if (personalDetailsObserver) {
+            personalDetailsObserver.disconnect();
+            personalDetailsObserver = null;
+        }
+        restoreAnonymized();
+        applyCourseImageHiding();
+        return;
+    }
     applyCourseImageHiding();
     if (options.hide_personal_details === true) {
         if (!personalDetailsObserver) {
@@ -7550,43 +7794,55 @@ function percentToLetterGrade(percent) {
 }
 
 function insertGrades() {
-    if (options.dashboard_grades === true) {
-        grades.then(data => {
-            try {
-                let cards = document.querySelectorAll('.ic-DashboardCard');
-                if (cards.length === 0 || cards[0].querySelectorAll(".ic-DashboardCard__link").length === 0) return;
-                for (let i = 0; i < cards.length; i++) {
-                    let course_id = parseInt(cards[i].querySelector(".ic-DashboardCard__link").href.split("courses/")[1]);
-                    data.forEach(grade => {
-                        if (course_id === grade.id) {
-                            let gradepercent = grade.enrollments[0].has_grading_periods === true ? grade.enrollments[0].current_period_computed_current_score : grade.enrollments[0].computed_current_score;
-                            let percent = (gradepercent || "--") + "%";
-                            if (options.card_letter === true) {
-                                const letter = percentToLetterGrade(gradepercent);
-                                if (letter) percent = `${letter} ${percent}`;
-                            }
-                            let gradeContainer = cards[i].querySelector(".canvasrefined-card-grade") || makeElement("a", cards[i].querySelector(".ic-DashboardCard__header"), { "className": "canvasrefined-card-grade" });
-                            gradeContainer.textContent = options.hide_personal_details === true ? fakeGradeText("id:" + course_id) : percent;
-                            if (options.grade_hover === true) {
-                                gradeContainer.classList.add("canvasrefined-hover-only");
-                            } else {
-                                gradeContainer.classList.remove("canvasrefined-hover-only");
-                            }
-                            gradeContainer.setAttribute("href", `${domain}/courses/${course_id}/grades`);
-                            gradeContainer.style.display = "block";
-                        }
-                    });
-
-                }
-            } catch (e) {
-                logError(e);
-            }
-        }).catch(e => logError(e));
-    } else {
+    if (options.dashboard_grades !== true) {
         document.querySelectorAll('.canvasrefined-card-grade').forEach(grade => {
             grade.style.display = "none";
         });
+        return;
     }
+    // getGrades() answers from the cache while it is fresh and refetches when a navigation
+    // marked it stale, so this is also the refresh path rather than a page-load snapshot.
+    const request = getGrades();
+    if (!request) return;
+    request.then(data => {
+        try {
+            let cards = document.querySelectorAll('.ic-DashboardCard');
+            if (cards.length === 0) return;
+            for (let i = 0; i < cards.length; i++) {
+                // Skeleton cards have no link yet; the dashboard watcher runs again later.
+                const link = cards[i].querySelector(".ic-DashboardCard__link");
+                if (!link || !link.href) continue;
+                const course_id = parseInt(link.href.split("courses/")[1]);
+                const grade = data.find(item => item.id === course_id);
+                const enrollment = grade && Array.isArray(grade.enrollments) ? grade.enrollments[0] : null;
+                if (!enrollment) continue;
+                // A grading-period course reports the current period's score, which can be
+                // null before the period has graded work even when the course total exists.
+                const score = enrollment.has_grading_periods === true
+                    ? enrollment.current_period_computed_current_score
+                    : enrollment.computed_current_score;
+                // 0 is a real score: only null/undefined means "nothing graded yet".
+                const hasScore = typeof score === "number" && Number.isFinite(score);
+                let percent = (hasScore ? score : "--") + "%";
+                if (options.card_letter === true && hasScore) {
+                    const letter = percentToLetterGrade(score);
+                    if (letter) percent = `${letter} ${percent}`;
+                }
+                let gradeContainer = cards[i].querySelector(".canvasrefined-card-grade") || makeElement("a", cards[i].querySelector(".ic-DashboardCard__header"), { "className": "canvasrefined-card-grade" });
+                if (!gradeContainer) continue;
+                gradeContainer.textContent = options.hide_personal_details === true ? fakeGradeText("id:" + course_id) : percent;
+                if (options.grade_hover === true) {
+                    gradeContainer.classList.add("canvasrefined-hover-only");
+                } else {
+                    gradeContainer.classList.remove("canvasrefined-hover-only");
+                }
+                gradeContainer.setAttribute("href", `${domain}/courses/${course_id}/grades`);
+                gradeContainer.style.display = "block";
+            }
+        } catch (e) {
+            logError(e);
+        }
+    }).catch(e => logError(e));
 }
 
 /*
@@ -8585,7 +8841,9 @@ function setupGPACalc() {
             }
         } catch (e) {}
 
-        grades?.then(result => {
+        // getGrades() hands back the cached response while it is fresh and refetches once a
+        // navigation marked it stale, so the GPA column never sits on a page-load snapshot.
+        getGrades()?.then(result => {
             const location = container.querySelector(".canvasrefined-gpa-courses");
             if (!location || !container.isConnected) return;
             if (container.dataset.canvasrefinedGpaPopulated !== "true") {
@@ -10470,8 +10728,13 @@ function customFontSelector() {
 }
 
 function loadCustomFont() {
-    // Quiz safe mode: don't override fonts on quiz pages.
-    if (quizSafeModeActive()) return;
+    // Quiz safe mode: don't override fonts on quiz pages - and drop anything a previous
+    // render left behind, since a live toggle on a /take page does not reload.
+    if (quizSafeModeActive()) {
+        document.querySelector("#custom_font_link")?.remove();
+        document.querySelector("#custom_font")?.remove();
+        return;
+    }
     let link = document.querySelector("#custom_font_link");
     let style = document.querySelector("#custom_font");
 
@@ -10590,7 +10853,12 @@ function cardGridMetrics() {
 }
 
 function applyAestheticChanges() {
-    if (quizSafeModeActive()) return;
+    // Quiz safe mode: no aesthetic tweaks and no custom CSS, and remove the stylesheet a
+    // previous render may have injected (a live toggle does not reload a /take page).
+    if (quizSafeModeActive()) {
+        document.getElementById("canvasrefined-aesthetics")?.remove();
+        return;
+    }
     let style = document.querySelector("#canvasrefined-aesthetics") || document.createElement('style');
     style.id = "canvasrefined-aesthetics";
     style.textContent = "";
@@ -10832,7 +11100,7 @@ function injectQuizSafeModeBanner(safeModeOn) {
 
         makeElement("p", banner, {
             className: "canvasrefined-quiz-safe-info",
-            textContent: chrome.i18n.getMessage("quiz_safe_desc") || "This extension hasn't been 100% approved by all teachers. Quiz Safe Mode turns off most Canvas Refined features that could interfere with this quiz page, giving you the default Canvas quiz experience.",
+            textContent: chrome.i18n.getMessage("quiz_safe_desc") || "Some teachers consider extensions a risk during quizzes. Quiz Safe Mode turns off backgrounds, the custom sidebar, fonts, animations, custom CSS, personal-details hiding, global search, reminders and Grade Analytics on quiz pages. Dark mode stays on.",
         });
 
         const toggleRow = makeElement("div", banner, { className: "canvasrefined-quiz-safe-row" });
@@ -10913,7 +11181,11 @@ let _gsPrewarmScheduled = false;
 let _gsShortcutBound = false;
 
 function setupGlobalSearch() {
-    if (options.global_search !== true) return;
+    // Quiz safe mode: no search button and no Ctrl/Cmd+K modal on a quiz page.
+    if (options.global_search !== true || quizSafeModeActive()) {
+        removeGlobalSearch();
+        return;
+    }
     ensureGlobalSearchButton();
     ensureGlobalSearchShortcut();
     gsSchedulePrewarm();
@@ -11055,6 +11327,8 @@ function ensureGlobalSearchShortcut() {
 function onGlobalSearchShortcut(e) {
     // Ctrl/Cmd+K toggles the modal.
     if (!(e.ctrlKey || e.metaKey) || !(e.key === "k" || e.key === "K")) return;
+    // Quiz safe mode: keep the key for Canvas/browser on quiz pages.
+    if (quizSafeModeActive()) return;
 
     // Not on quiz pages. Read the URL live: current_page can be stale after
     // Canvas' client-side navigation.
@@ -12193,13 +12467,35 @@ function cleanCustomAssignments() {
     });
 }
 
-function getGrades() {
-    if (options.gpa_calc === true || options.dashboard_grades === true) {
-        grades = getData(`${domain}/api/v1/courses?${/*enrollment_state=active&*/""}include[]=concluded&include[]=total_scores&include[]=computed_current_score&include[]=current_grading_period_scores&per_page=100`);
-        if (options.gpa_calc === true) {
-            grades.then(() => setupGPACalc()).catch(() => {});
+// Drop the cached response; the next insertGrades()/GPA render refetches.
+function invalidateGrades() {
+    gradesStale = true;
+}
+
+function gradesAreUsable() {
+    return grades !== null && !gradesStale && (Date.now() - gradesFetchedAt) < GRADES_MAX_AGE_MS;
+}
+
+function getGrades(force = false) {
+    if (options.gpa_calc !== true && options.dashboard_grades !== true) return grades;
+    if (!force && gradesAreUsable()) return grades;
+
+    gradesFetchedAt = Date.now();
+    gradesStale = false;
+    const request = getData(`${domain}/api/v1/courses?${/*enrollment_state=active&*/""}include[]=concluded&include[]=total_scores&include[]=computed_current_score&include[]=current_grading_period_scores&per_page=100`);
+    grades = request;
+    // Never keep a failure cached: an expired session would otherwise leave the badges
+    // blank for the whole session.
+    request.catch(() => {
+        if (grades === request) {
+            grades = null;
+            gradesStale = true;
         }
+    });
+    if (options.gpa_calc === true) {
+        request.then(() => setupGPACalc()).catch(() => {});
     }
+    return request;
 }
 
 function getColors() {
@@ -12220,7 +12516,8 @@ function getColors() {
 }
 
 function changeFavicon() {
-    if (options.tab_icons !== true) return;
+    // Quiz safe mode: the exam tab keeps Canvas' own icon.
+    if (options.tab_icons !== true || quizSafeModeActive()) return;
     let match = current_page.match(/courses\/(?<id>\d*)/);
     if (match && match.groups.id && options.custom_cards_3[match.groups.id]?.color) {
         document.querySelector('link[rel="icon"').href = `data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" fill="white" width="128px" height="128px" viewBox="-192 -192 2304.00 2304.00" stroke="white"><g stroke-width="0"><rect x="-192" y="-192" width="2304.00" height="2304.00" rx="0" fill="${options.custom_cards_3[match.groups.id].color.replace("#", "%23")}" strokewidth="0"/></g><g stroke-linecap="round" stroke-linejoin="round"/><g> <path d="M958.568 277.97C1100.42 277.97 1216.48 171.94 1233.67 34.3881 1146.27 12.8955 1054.57 0 958.568 0 864.001 0 770.867 12.8955 683.464 34.3881 700.658 171.94 816.718 277.97 958.568 277.97ZM35.8207 682.031C173.373 699.225 279.403 815.285 279.403 957.136 279.403 1098.99 173.373 1215.05 35.8207 1232.24 12.8953 1144.84 1.43262 1051.7 1.43262 957.136 1.43262 862.569 12.8953 769.434 35.8207 682.031ZM528.713 957.142C528.713 1005.41 489.581 1044.55 441.31 1044.55 393.038 1044.55 353.907 1005.41 353.907 957.142 353.907 908.871 393.038 869.74 441.31 869.74 489.581 869.74 528.713 908.871 528.713 957.142ZM1642.03 957.136C1642.03 1098.99 1748.06 1215.05 1885.61 1232.24 1908.54 1144.84 1920 1051.7 1920 957.136 1920 862.569 1908.54 769.434 1885.61 682.031 1748.06 699.225 1642.03 815.285 1642.03 957.136ZM1567.51 957.142C1567.51 1005.41 1528.38 1044.55 1480.11 1044.55 1431.84 1044.55 1392.71 1005.41 1392.71 957.142 1392.71 908.871 1431.84 869.74 1480.11 869.74 1528.38 869.74 1567.51 908.871 1567.51 957.142ZM958.568 1640.6C816.718 1640.6 700.658 1746.63 683.464 1884.18 770.867 1907.11 864.001 1918.57 958.568 1918.57 1053.14 1918.57 1146.27 1907.11 1233.67 1884.18 1216.48 1746.63 1100.42 1640.6 958.568 1640.6ZM1045.98 1480.11C1045.98 1528.38 1006.85 1567.51 958.575 1567.51 910.304 1567.51 871.172 1528.38 871.172 1480.11 871.172 1431.84 910.304 1392.71 958.575 1392.71 1006.85 1392.71 1045.98 1431.84 1045.98 1480.11ZM1045.98 439.877C1045.98 488.148 1006.85 527.28 958.575 527.28 910.304 527.28 871.172 488.148 871.172 439.877 871.172 391.606 910.304 352.474 958.575 352.474 1006.85 352.474 1045.98 391.606 1045.98 439.877ZM1441.44 1439.99C1341.15 1540.29 1333.98 1697.91 1418.52 1806.8 1579 1712.23 1713.68 1577.55 1806.82 1418.5 1699.35 1332.53 1541.74 1339.7 1441.44 1439.99ZM1414.21 1325.37C1414.21 1373.64 1375.08 1412.77 1326.8 1412.77 1278.53 1412.77 1239.4 1373.64 1239.4 1325.37 1239.4 1277.1 1278.53 1237.97 1326.8 1237.97 1375.08 1237.97 1414.21 1277.1 1414.21 1325.37ZM478.577 477.145C578.875 376.846 586.039 219.234 501.502 110.339 341.024 204.906 206.338 339.592 113.203 498.637 220.666 584.607 378.278 576.01 478.577 477.145ZM679.155 590.32C679.155 638.591 640.024 677.723 591.752 677.723 543.481 677.723 504.349 638.591 504.349 590.32 504.349 542.048 543.481 502.917 591.752 502.917 640.024 502.917 679.155 542.048 679.155 590.32ZM1440 475.712C1540.3 576.01 1697.91 583.174 1806.8 498.637 1712.24 338.159 1577.55 203.473 1418.51 110.339 1332.54 217.801 1341.13 375.413 1440 475.712ZM1414.21 590.32C1414.21 638.591 1375.08 677.723 1326.8 677.723 1278.53 677.723 1239.4 638.591 1239.4 590.32 1239.4 542.048 1278.53 502.917 1326.8 502.917 1375.08 502.917 1414.21 542.048 1414.21 590.32ZM477.145 1438.58C376.846 1338.28 219.234 1331.12 110.339 1415.65 204.906 1576.13 339.593 1710.82 498.637 1805.39 584.607 1696.49 577.443 1538.88 477.145 1438.58ZM679.155 1325.37C679.155 1373.64 640.024 1412.77 591.752 1412.77 543.481 1412.77 504.349 1373.64 504.349 1325.37 504.349 1277.1 543.481 1237.97 591.752 1237.97 640.024 1237.97 679.155 1277.1 679.155 1325.37Z"/></g></svg>`;
@@ -14251,6 +14548,9 @@ function gaExitImagineIf() {
 
 
 function getApiData() {
+    // Quiz safe mode: planner, grade and colour fetches buy nothing on a quiz page, and an
+    // exam is the last place to spend the user's connection on them.
+    if (quizSafeModeActive()) return;
     if (current_page === "/" || current_page === "" || options.better_todo || options.better_sidebar) {
         getAssignments();
         getGrades();
