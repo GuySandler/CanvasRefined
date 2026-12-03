@@ -160,8 +160,7 @@
 .canvasrefined-due-soon {background: #db3754; padding: 1px 4px; color: #fff; border-radius: 4px;display:inline-block}
 .canvasrefined-assignment-overdue { background: #db3754!important;color:#fff!important;}
 .canvasrefined-gpa-course-header {display: flex;}
-.canvasrefined-course-customgr {margin: 0 10px;}
-.canvasrefined-course-customgr-label {margin-left: 5px;}
+.canvasrefined-course-customgr {margin: 0;justify-self: center;width: 15px;height: 15px;cursor: pointer;accent-color: var(--cr-gpa-accent,var(--ic-brand-primary,#0374b5));}
 .canvasrefined-course-credits {margin-right: 20px;}
 .canvasrefined-todo-label-btn {display:inline-block;margin:0px 2px 2px 0;background: #f5f5f5;border:1px solid #c7cdd1;padding: 2px;border-radius:4px;}
 .canvasrefined-todo-label {background: var(--ic-link-color);color:#fff;padding:2px 4px;border-radius:3px;display:inline;height:100%;margin-right:5px;}
@@ -510,7 +509,7 @@
     display: none !important;
 }
 #canvasrefined-gpa-modal {
-    --cr-gpa-course-cols: 30px minmax(0,1fr) 80px 58px 118px 16px minmax(88px,auto);
+    --cr-gpa-course-cols: 30px minmax(0,1fr) 80px 58px 118px 96px 22px;
     --cr-gpa-accent: var(--ic-brand-primary,#0374b5);
     position:fixed;inset:0;z-index:2147483100;background:rgba(15,25,40,.5);backdrop-filter:blur(3px);
     display:flex;align-items:center;justify-content:center;padding:16px;
@@ -538,12 +537,13 @@
 .cr-gpa-modal .canvasrefined-gpa-course,
 .cr-gpa-modal #canvasrefined-cumulative-gpa {display:grid;grid-template-columns:var(--cr-gpa-course-cols);column-gap:10px;align-items:center;}
 .cr-gpa-colhead {padding:0 8px 6px;font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--bctext-2,#9aa3ab);}
-.cr-gpa-colhead .cr-gpa-colhead-custom {grid-column:6 / span 2;}
+.cr-gpa-colhead .cr-gpa-colhead-custom {grid-column:6;text-align:center;line-height:1.15;}
 .cr-gpa-modal .canvasrefined-gpa-course {padding:7px 8px;border-radius:10px;}
 .cr-gpa-modal .canvasrefined-gpa-course:hover {background:color-mix(in srgb, var(--bctext-0,#2d3b45) 5%, transparent);}
 .cr-gpa-modal .canvasrefined-gpa-letter-grade {width:auto;margin:0;display:flex;align-items:center;justify-content:center;min-height:26px;padding:0 2px;border-radius:8px;font-size:12px;font-weight:700;background:transparent;color:var(--bctext-0,#2d3b45);}
 .cr-gpa-modal [data-grade-letter] .canvasrefined-gpa-letter-grade {background:transparent;color:var(--bctext-0,#2d3b45);}
-.cr-gpa-modal .canvasrefined-gpa-name {margin:0;width:auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px;font-weight:500;}
+.cr-gpa-modal .canvasrefined-gpa-name {display: flex;align-items: center;gap: 6px;margin:0;width:auto;min-width:0;font-size:14px;font-weight:500;}
+.cr-gpa-name-text {min-width: 0;overflow: hidden;text-overflow: ellipsis;white-space: nowrap;}
 .cr-gpa-modal .canvasrefined-gpa-percent-container,
 .cr-gpa-modal .canvasrefined-course-credits {margin:0;display:flex;align-items:center;gap:4px;}
 .cr-gpa-modal .canvasrefined-course-percent,
@@ -562,8 +562,56 @@
 .cr-gpa-preset {flex:1;border:1px solid var(--bcborders,#c7cdd1);background:transparent;color:var(--bctext-2,#9aa3ab);border-radius:8px;padding:7px 10px;font-size:13px;font-weight:600;cursor:pointer;font-family:inherit;}
 .cr-gpa-preset:hover {color:var(--bctext-0,#2d3b45);}
 .cr-gpa-preset.active {background:var(--bcbackground-0,#fff);color:var(--bctext-0,#2d3b45);border-color:var(--bctext-2,#9aa3ab);}
+/* "Advanced GPA": a compact switch in the calculator header, off by default. */
+.cr-gpa-head .cr-gpa-adv {display: inline-flex;align-items: center;gap: 8px;flex: 0 0 auto;padding: 5px 10px;border: 1px solid var(--bcborders,#c7cdd1);border-radius: 999px;background: color-mix(in srgb, var(--bctext-0,#2d3b45) 4%, transparent);color: var(--bctext-0,#2d3b45);font: inherit;font-size: 12px;font-weight: 600;white-space: nowrap;cursor: pointer;transition: background .15s ease,border-color .15s ease;}
+.cr-gpa-head .cr-gpa-adv:hover {background: color-mix(in srgb, var(--bctext-0,#2d3b45) 9%, transparent);}
+.cr-gpa-head .cr-gpa-adv-track {position: relative;flex: 0 0 auto;width: 30px;height: 17px;border-radius: 999px;background: color-mix(in srgb, var(--bctext-0,#2d3b45) 20%, transparent);transition: background .15s ease;}
+.cr-gpa-head .cr-gpa-adv-knob {position: absolute;top: 2.5px;left: 2.5px;width: 12px;height: 12px;border-radius: 50%;background: #fff;box-shadow: 0 1px 2px #0003;transition: transform .15s ease;}
+.cr-gpa-head .cr-gpa-adv[aria-checked="true"] {border-color: color-mix(in srgb,#8dd28d 55%, var(--bcborders,#c7cdd1));background: color-mix(in srgb,#8dd28d 18%, transparent);}
+.cr-gpa-head .cr-gpa-adv[aria-checked="true"] .cr-gpa-adv-track {background: #8dd28d;}
+.cr-gpa-head .cr-gpa-adv[aria-checked="true"] .cr-gpa-adv-knob {transform: translateX(13px);}
+/* Advanced-only controls stay out of the way until the switch is on. */
+.cr-gpa-modal .cr-gpa-del,
+.cr-gpa-modal .cr-gpa-row-add,
+.cr-gpa-modal .cr-gpa-scope-reset,
+.cr-gpa-modal .cr-gpa-note-adv {display: none;}
+.cr-gpa-modal.is-advanced .cr-gpa-del,
+.cr-gpa-modal.is-advanced .cr-gpa-row-add,
+.cr-gpa-modal.is-advanced .cr-gpa-note-adv {display: flex;}
+.cr-gpa-modal.is-advanced .cr-gpa-scope-reset {display: inline-flex;}
+.cr-gpa-modal.is-advanced .cr-gpa-scale-head {grid-template-columns: 40px 1fr 1fr auto;}
 .cr-gpa-scale-head {display:grid;grid-template-columns:40px 1fr 1fr;gap:8px;padding:0 2px 4px;font-size:10.5px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--bctext-2,#9aa3ab);}
-.cr-gpa-row {display:grid;grid-template-columns:40px 1fr 1fr;gap:8px;align-items:center;padding:2px 0 0;}
+/* A scale row is chip + two fields + "ignore" + delete, so flex beats a fixed grid. */
+.cr-gpa-row {display:flex;gap:6px;align-items:center;padding:2px 0 0;}
+.cr-gpa-chip {flex:0 0 40px;}
+.cr-gpa-field {flex:1 1 0;}
+.cr-gpa-del {flex:0 0 auto;width:18px;height:18px;padding:0;border:none;border-radius:4px;background:none;color:var(--bctext-2,#9aa3ab);font-size:15px;line-height:1;cursor:pointer;}
+.cr-gpa-del:hover {color:#ff6b6b;background:color-mix(in srgb,#ff6b6b 14%, transparent);}
+.cr-gpa-add {flex:0 0 auto;padding:3px 9px;border:1px dashed var(--bcborders,#c7cdd1);border-radius:7px;background:none;color:var(--bctext-1,#4f4f4f);font:inherit;font-size:11px;font-weight:600;white-space:nowrap;cursor:pointer;}
+.cr-gpa-add:hover {border-style:solid;color:var(--bctext-0,#2d3b45);}
+/* The grade-name box is a bare input. The numeric fields live inside .cr-gpa-field, which
+   draws their border, so those inputs get a hard reset (border/border-radius/background/
+   padding/shadow with !important). Matching that reset is what gives this box its outline. */
+.cr-gpa-row-add input.cr-gpa-new-label[type="text"] {
+    flex: 0 0 60px;height: 24px;box-sizing: border-box;
+    border: 1px solid var(--bcborders,#c7cdd1) !important;
+    border-radius: 8px !important;
+    background: transparent !important;
+    padding: 0 8px !important;
+    color: var(--bctext-0,#2d3b45);font: inherit;font-size: 12.5px;text-align: center;cursor: text;
+}
+.cr-gpa-row-add input.cr-gpa-new-label[type="text"]::placeholder {color: var(--bctext-2,#9aa3ab);}
+.cr-gpa-row-add input.cr-gpa-new-label[type="text"]:hover {border-color: color-mix(in srgb, var(--bctext-0,#2d3b45) 32%, var(--bcborders,#c7cdd1)) !important;}
+.cr-gpa-row-add input.cr-gpa-new-label[type="text"]:focus {
+    border-color: var(--cr-gpa-accent,var(--ic-brand-primary,#0374b5)) !important;
+    outline: none !important;
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--cr-gpa-accent,var(--ic-brand-primary,#0374b5)) 22%, transparent) !important;
+}
+.cr-gpa-scope-reset {margin:0 0 6px;padding:3px 9px;border:1px solid var(--bcborders,#c7cdd1);border-radius:7px;background:none;color:var(--bctext-1,#4f4f4f);font:inherit;font-size:11px;font-weight:600;cursor:pointer;}
+.cr-gpa-scope-reset:hover {border-color:var(--cr-gpa-accent,var(--ic-brand-primary,#0374b5));color:var(--bctext-0,#2d3b45);}
+/* Per-course scale button, only present while the calculator modal is open */
+.cr-gpa-scale-btn {display: inline-flex;align-items: center;justify-content: center;justify-self: center;flex: 0 0 auto;width: 17px;height: 17px;padding: 0;border: none;border-radius: 4px;background: none;color: var(--bctext-2,#9aa3ab);font-size: 12px;line-height: 1;cursor: pointer;}
+.cr-gpa-scale-btn:hover {color:var(--bctext-0,#2d3b45);background:color-mix(in srgb, var(--bctext-0,#2d3b45) 8%, transparent);}
 .cr-gpa-row:hover {background:color-mix(in srgb, var(--bctext-0,#2d3b45) 4%, transparent);border-radius:8px;}
 .cr-gpa-chip {display:flex;align-items:center;justify-content:center;height:24px;border-radius:7px;background:color-mix(in srgb, var(--bctext-0,#2d3b45) 7%, transparent);font-weight:700;font-size:12px;}
 .cr-gpa-field {display:flex;align-items:center;min-width:0;border:1px solid var(--bcborders,#c7cdd1);border-radius:8px;height:24px;background:transparent;overflow:hidden;}
@@ -581,7 +629,7 @@ input.cr-gpa-input[type="text"]:focus-visible {outline:none !important;box-shado
 .cr-gpa-suffix {flex:none;padding:0 8px 0 2px;font-size:11px;color:var(--bctext-2,#9aa3ab);}
 .cr-gpa-note {color:var(--bctext-2,#9aa3ab);font-size:12px;line-height:1.5;margin:14px 0 0;padding-top:12px;border-top:1px solid var(--bcborders,#c7cdd1);}
 @media (max-width:720px) {
-    #canvasrefined-gpa-modal {--cr-gpa-course-cols:26px minmax(0,1fr) 72px 52px 108px 15px 88px;padding:8px;}
+    #canvasrefined-gpa-modal {--cr-gpa-course-cols:24px minmax(0,1fr) 64px 48px 96px 78px 20px;padding:8px;}
     .cr-gpa-body {grid-template-columns:1fr;}
     .cr-gpa-pane-scale {border-left:none;border-top:1px solid var(--bcborders,#c7cdd1);}
 }
@@ -837,7 +885,16 @@ html.cr-admire-mode {overflow:hidden !important;}
 .cr-streak-tier {font-size: 10px;font-weight: 700;text-transform: uppercase;letter-spacing: .05em;padding: 2px 6px;border-radius: 999px;background: color-mix(in srgb, var(--cr-streak-color) 20%, transparent);border: 1px solid color-mix(in srgb, var(--cr-streak-color) 40%, transparent);color: var(--cr-streak-ink-strong);white-space: nowrap;}
 .cr-streak-bar {position: relative;height: 5px;margin: 7px 0 0;border-radius: 999px;background: color-mix(in srgb, var(--bctext-0, #000) 14%, transparent);overflow: hidden;z-index: 1;}
 .cr-streak-bar > i {display: block;height: 100%;width: 0;border-radius: 999px;background: var(--cr-streak-ink-strong);transition: width .45s cubic-bezier(.2,.9,.2,1);}
-.cr-streak-risk {position: relative;z-index: 1;display: none;margin-top: 6px;padding: 4px 7px;border-radius: 6px;font-weight: 700;font-size: 11px;color: color-mix(in srgb, #ff2d55 70%, var(--bctext-0, #000));background: color-mix(in srgb, #ff2d55 16%, transparent);border: 1px solid color-mix(in srgb, #ff2d55 42%, transparent);}
+/* Streak at risk: no text, the flame itself goes hollow and wears a red badge. The badge's
+   ring is the card surface so it reads as a cut-out on top of the icon. */
+.cr-streak-flame {position: relative;}
+.canvasrefined-streak[data-risk="true"] .cr-flame-body,
+.canvasrefined-streak[data-risk="true"] .cr-flame-core {fill: transparent;}
+.canvasrefined-streak[data-risk="true"] .cr-flame-outer {fill: transparent;stroke: var(--cr-streak-color);stroke-width: 15;stroke-linejoin: round;}
+.canvasrefined-streak[data-risk="true"] .cr-streak-count {margin-left: 4px;}
+.canvasrefined-streak[data-risk="true"] .cr-streak-flame::after {content: "";position: absolute;top: 26%;right: -1px;width: 7px;height: 7px;border-radius: 50%;background: #ff2d55;box-shadow: 0 0 0 2px var(--bcbackground-2,#1e1e1e), 0 0 6px color-mix(in srgb, #ff2d55 55%, transparent);animation: cr-streak-risk-pulse 1.9s ease-in-out infinite;}
+@keyframes cr-streak-risk-pulse {0%,100% {transform: scale(1);opacity: 1;}50% {transform: scale(1.2);opacity: .82;}}
+@media (prefers-reduced-motion: reduce) {.canvasrefined-streak[data-risk="true"] .cr-streak-flame::after {animation: none;}}
 /* Top tiers get a colour-cycling flame (the count stays a readable solid colour). */
 .canvasrefined-streak[data-tier="prism"] .cr-streak-flame,
 .canvasrefined-streak[data-tier="eternal"] .cr-streak-flame {animation: cr-streak-flicker 2.4s ease-in-out infinite, cr-streak-hue 7s linear infinite;}

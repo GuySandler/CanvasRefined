@@ -2238,6 +2238,14 @@ function applyOptionsChanges(changes) {
             case "card_blur":
                 applyCustomBackground();
                 break;
+			case "gpa_advanced": {
+				const modal = document.getElementById("canvasrefined-gpa-modal");
+				if (modal) {
+					applyGpaAdvancedMode(modal);
+					renderGpaBoundsEditor(modal.querySelector(".cr-gpa-modal-bounds"), gpaEditorCourseId);
+				}
+				break;
+			}
 			case "open_in_new_tabs":
 				applyLinkTargets();
 				break;
@@ -4769,8 +4777,7 @@ function crStreakCard(location) {
                 '<span class="cr-streak-unit"></span>' +
                 '<span class="cr-streak-tier"></span>' +
             '</div>' +
-            '<div class="cr-streak-bar" role="progressbar" aria-valuemin="0"><i></i></div>' +
-            '<div class="cr-streak-risk"></div>';
+            '<div class="cr-streak-bar" role="progressbar" aria-valuemin="0"><i></i></div>';
         location.insertBefore(card, location.firstChild);
     }
     return card;
@@ -4781,8 +4788,6 @@ function crStreakPaint(card, info) {
     const tier = crStreakTier(streak);
     card.dataset.tier = tier.label.toLowerCase().replace(/\s+/g, "-");
     card.style.setProperty("--cr-streak-color", tier.color);
-    card.title = getMsg("streak_tooltip", "Every day you finish everything due counts. A day with nothing due passes.");
-
     card.querySelector(".cr-streak-count").textContent = String(streak);
     card.querySelector(".cr-streak-unit").textContent = streak === 1
         ? getMsg("streak_day", "day streak")
@@ -4795,11 +4800,13 @@ function crStreakPaint(card, info) {
     bar.setAttribute("aria-valuenow", String(today.done));
     bar.querySelector("i").style.width = pct + "%";
 
-    const risk = card.querySelector(".cr-streak-risk");
-    // Explicit "block": the stylesheet hides the row by default, so clearing the inline
-    // value would leave it hidden.
-    risk.style.display = atRisk ? "block" : "none";
-    if (atRisk) risk.textContent = getMsg("streak_risk", "Finish everything by midnight or the streak ends");
+    // At risk (today still unfinished after the cut-off) hollows the flame and puts a red
+    // badge on it; the tooltip carries the sentence the card used to print.
+    card.dataset.risk = atRisk ? "true" : "false";
+    const ruleHint = getMsg("streak_tooltip", "Every day you finish everything due counts. A day with nothing due passes.");
+    card.title = atRisk
+        ? getMsg("streak_risk", "Finish everything by midnight or the streak ends") + " - " + ruleHint
+        : ruleHint;
 
 }
 
@@ -8222,19 +8229,9 @@ Dashboard grades
 
 // percent -> letter via the user's GPA cutoffs: picks the highest cutoff met so an
 // imported theme can't reorder keys, and Number()-coerces string cutoffs
-function percentToLetterGrade(percent) {
-    const bounds = options.gpa_calc_bounds;
-    if (!bounds || typeof percent !== "number") return null;
-    let best = null;
-    let bestCutoff = -Infinity;
-    for (const letter of Object.keys(bounds)) {
-        const cutoff = Number(bounds[letter]?.cutoff);
-        if (Number.isFinite(cutoff) && percent >= cutoff && cutoff > bestCutoff) {
-            best = letter;
-            bestCutoff = cutoff;
-        }
-    }
-    return best;
+function percentToLetterGrade(percent, scale) {
+    if (typeof percent !== "number") return null;
+    return crGpa.gradeFor(percent, scale || globalGpaScale()).label;
 }
 
 function insertGrades() {
@@ -8269,7 +8266,8 @@ function insertGrades() {
                 const hasScore = typeof score === "number" && Number.isFinite(score);
                 let percent = (hasScore ? score : "--") + "%";
                 if (options.card_letter === true && hasScore) {
-                    const letter = percentToLetterGrade(score);
+                    // Card badges follow the course's own scale when it has one.
+                    const letter = percentToLetterGrade(score, gpaScaleFor(String(course_id)));
                     if (letter) percent = `${letter} ${percent}`;
                 }
                 let gradeContainer = cards[i].querySelector(".canvasrefined-card-grade") || makeElement("a", cards[i].querySelector(".ic-DashboardCard__header"), { "className": "canvasrefined-card-grade", ...crLinkAttrs() });
@@ -8694,61 +8692,27 @@ function calculateGPA2() {
         const credits = parseFloat(course.querySelector('.canvasrefined-course-credit').value);
         const grade = parseFloat(course.querySelector('.canvasrefined-course-percent').value);
         if (weight === "dnc" || !credits || !grade) return;
-        let letter = "--";
-        let gpa;
-        if (grade >= options.gpa_calc_bounds["A+"].cutoff) {
-            gpa = options.gpa_calc_bounds["A+"].gpa;
-            letter = "A+";
-        } else if (grade >= options.gpa_calc_bounds["A"].cutoff) {
-            gpa = options.gpa_calc_bounds["A"].gpa;
-            letter = "A";
-        } else if (grade >= options.gpa_calc_bounds["A-"].cutoff) {
-            gpa = options.gpa_calc_bounds["A-"].gpa;
-            letter = "A-";
-        } else if (grade >= options.gpa_calc_bounds["B+"].cutoff) {
-            gpa = options.gpa_calc_bounds["B+"].gpa;
-            letter = "B+";
-        } else if (grade >= options.gpa_calc_bounds["B"].cutoff) {
-            gpa = options.gpa_calc_bounds["B"].gpa;
-            letter = "B";
-        } else if (grade >= options.gpa_calc_bounds["B-"].cutoff) {
-            gpa = options.gpa_calc_bounds["B-"].gpa;
-            letter = "B-"
-        } else if (grade >= options.gpa_calc_bounds["C+"].cutoff) {
-            gpa = options.gpa_calc_bounds["C+"].gpa;
-            letter = "C+";
-        } else if (grade >= options.gpa_calc_bounds["C"].cutoff) {
-            gpa = options.gpa_calc_bounds["C"].gpa;
-            letter = "C";
-        } else if (grade >= options.gpa_calc_bounds["C-"].cutoff) {
-            gpa = options.gpa_calc_bounds["C-"].gpa;
-            letter = "C-";
-        } else if (grade >= options.gpa_calc_bounds["D+"].cutoff) {
-            gpa = options.gpa_calc_bounds["D+"].gpa;
-            letter = "D+";
-        } else if (grade >= options.gpa_calc_bounds["D"].cutoff) {
-            gpa = options.gpa_calc_bounds["D"].gpa;
-            letter = "D";
-        } else if (grade >= options.gpa_calc_bounds["D-"].cutoff) {
-            gpa = options.gpa_calc_bounds["D-"].gpa;
-            letter = "D-";
-        } else {
-            letter = "F";
-            gpa = options.gpa_calc_bounds["F"].gpa;
-        }
-            course.querySelector(".canvasrefined-gpa-letter-grade").textContent = letter;
-            course.dataset.gradeLetter = letter;
 
-            let weightMultiplier = 0;
-            if (weight === "ap") {
-                weightMultiplier = 1;
-            } else if (weight === "honors") {
-                weightMultiplier = .5;
-            }
-            
-            qualityPoints += gpa * credits;
-            weightedQualityPoints += (gpa + weightMultiplier) * credits;
-            numCredits += credits;
+        // Each course resolves through its own scale; a grade marked "ignored" (NR, P, W)
+        // still shows its letter but contributes no points and no credits.
+        const scale = gpaScaleFor(course.dataset.courseId || "");
+        const result = crGpa.gradeFor(grade, scale);
+        const letter = result.label || "--";
+        course.querySelector(".canvasrefined-gpa-letter-grade").textContent = letter;
+        course.dataset.gradeLetter = letter;
+        if (result.points == null) return;
+
+        const gpa = result.points;
+        let weightMultiplier = 0;
+        if (weight === "ap") {
+            weightMultiplier = 1;
+        } else if (weight === "honors") {
+            weightMultiplier = .5;
+        }
+
+        qualityPoints += gpa * credits;
+        weightedQualityPoints += (gpa + weightMultiplier) * credits;
+        numCredits += credits;
 
 
     });
@@ -8764,6 +8728,76 @@ function calculateGPA2() {
         const src = document.getElementById("canvasrefined-gpa-" + tile.dataset.gpaMirror);
         if (src) tile.querySelector(".cr-gpa-result-value").textContent = src.textContent;
     });
+}
+
+/*
+The GPA scale engine lives in js/gpa-core.js (shared with the popup). Resolve it once here
+with a fallback that only relies on the stored bounds: if the module is ever missing - a
+stale extension reload that has not picked up the new content script yet is the usual reason
+- the calculator keeps working instead of throwing "crGpaCore is not defined" on every page.
+*/
+const crGpa = (function () {
+    const engine = (typeof globalThis !== "undefined" && globalThis.crGpaCore)
+        || (typeof window !== "undefined" && window.crGpaCore);
+    if (engine) return engine;
+
+    console.warn("[Canvas Refined] gpa-core.js is missing - using the built-in fallback. Reload the extension.");
+
+    const num = (value, fallback) => {
+        const n = parseFloat(value);
+        return Number.isFinite(n) ? n : fallback;
+    };
+    const rowsOf = (scale) => Object.keys(scale || {}).map(label => ({
+        label: String(label).trim(),
+        min: num(scale[label] && (scale[label].cutoff != null ? scale[label].cutoff : scale[label].min), 0),
+        points: num(scale[label] && (scale[label].gpa != null ? scale[label].gpa : scale[label].points), 0),
+        ignored: !!(scale[label] && scale[label].ignored === true),
+    })).sort((a, b) => (b.min - a.min) || a.label.localeCompare(b.label));
+
+    // Same table the engine ships, so a missing module still has a sane default scale.
+    const DEFAULT_ROWS = "A+,97,4 A,93,4 A-,90,3.67 B+,87,3.33 B,83,3 B-,80,2.67 C+,77,2.33 C,73,2 C-,70,1.67 D+,67,1.33 D,63,1 D-,60,0.67 F,0,0";
+
+    return {
+        standardBounds: () => {
+            const out = {};
+            DEFAULT_ROWS.split(" ").forEach(spec => {
+                const [label, cutoff, gpa] = spec.split(",");
+                out[label] = { cutoff: parseFloat(cutoff), gpa: parseFloat(gpa) };
+            });
+            return out;
+        },
+        normalizeScale: rowsOf,
+        matchRow(percent, scale) {
+            const p = num(percent, NaN);
+            if (!Number.isFinite(p)) return null;
+            let best = null;
+            rowsOf(scale).forEach(row => { if (p >= row.min && (!best || row.min > best.min)) best = row; });
+            return best;
+        },
+        gradeFor(percent, scale) {
+            const row = this.matchRow(percent, scale);
+            if (!row) return { label: null, points: null, ignored: false };
+            return { label: row.label, points: row.ignored ? null : row.points, ignored: row.ignored };
+        },
+    };
+})();
+
+/*
+GPA scale resolution. `gpa_calc_bounds` stays the global scale (themes export it in that
+shape); a course can carry its own copy in custom_cards[id].gpa_bounds, which is how a
+course with a friendlier curve is modelled. Falls back to the standard scale if storage is
+missing or unreadable.
+*/
+function globalGpaScale() {
+    return options.gpa_calc_bounds && Object.keys(options.gpa_calc_bounds).length
+        ? options.gpa_calc_bounds
+        : crGpa.standardBounds();
+}
+
+function gpaScaleFor(courseId) {
+    const override = options.custom_cards?.[courseId]?.gpa_bounds;
+    if (override && typeof override === "object" && Object.keys(override).length) return override;
+    return globalGpaScale();
 }
 
 function changeGPASettings(course_id, update) {
@@ -8793,7 +8827,13 @@ function createGPACalcCourse(location, course) {
     if (customs.hidden === true) return;
 
     let courseContainer = makeElement("div", location, { "className": course.id === "cumulative" ? "canvasrefined-gpa-cumulative" : "canvasrefined-gpa-course", "innerHTML": '<div class="canvasrefined-gpa-letter-grade"></div>' });
-    let courseName = makeElement("p", courseContainer, { "className": "canvasrefined-gpa-name", "textContent": customs.name === "" ? course.course_code : customs.name });
+    courseContainer.dataset.courseId = String(course.id);
+    // The card's chosen name wins, then the Canvas name/code, so the GPA list matches the
+    // dashboard cards.
+    let courseName = makeElement("p", courseContainer, { "className": "canvasrefined-gpa-name" });
+    // Separate span so the per-course scale button can sit inline and long names can still
+    // ellipsize (text-overflow does not apply to anonymous text inside a flex container).
+    let courseNameText = makeElement("span", courseName, { "className": "cr-gpa-name-text", "textContent": crCourseDisplayName(course.id, customs.name || course.course_code) });
     let changerContainer = makeElement("div", courseContainer, { "className": "canvasrefined-gpa-percent-container" });
 
     let credits = makeElement("div", courseContainer, { "className": "canvasrefined-course-credits", "innerHTML": '<input class="canvasrefined-course-credit" value="1"></input><span class="canvasrefined-course-percent-sign">cr</span>' });
@@ -8816,7 +8856,7 @@ function createGPACalcCourse(location, course) {
     }
 
     if (anonGpa && course.id !== "cumulative") {
-        courseName.textContent = fakeCourseLabel("id:" + course.id);
+        courseNameText.textContent = fakeCourseLabel("id:" + course.id);
     }
 
     if (course.id !== "cumulative") {
@@ -8827,8 +8867,8 @@ function createGPACalcCourse(location, course) {
         weightChanger.value = (courseGrade || customs["gr"] !== null) ? customs.weight : "dnc";   
         weightChanger.addEventListener('change', () => changeGPASettings(course.id, { "weight": weightSelections.querySelector(".canvasrefined-course-weight").value }));
 
+        // Just a checkbox now: the column header carries the "Save custom grade" wording.
         let useCustomGr = makeElement("input", courseContainer, { "className": "canvasrefined-course-customgr", "type": "checkbox", "checked": customs.gr !== null ? true : false });
-        let useCustomGrLabel = makeElement("span", courseContainer, { "className": "canvasrefined-course-customgr-label", "textContent": chrome.i18n.getMessage("gpa_save_custom") || "Save custom grade" });
         useCustomGr.addEventListener("input", () => {
             if (options["custom_cards"][course.id]) {
                 if (options["custom_cards"][course.id]["gr"] !== undefined && options["custom_cards"][course.id]["gr"] !== null) {
@@ -9138,33 +9178,175 @@ const GPA_BY_LETTER_PRESET = {
     "F": { "cutoff": 0, "gpa": 0 }
 };
 
-function renderGpaBoundsEditor(host) {
-    if (!host.isConnected) return;
-    chrome.storage.sync.get(["gpa_calc_bounds"], storage => {
-        const bounds = storage["gpa_calc_bounds"];
-        if (!bounds || !host.isConnected) return;
+/*
+The grade-scale editor. Reads and writes one scale: the school-wide one (gpa_calc_bounds),
+or a single course's override (custom_cards[id].gpa_bounds) when the caller passes a course
+id. Rows come from the shared engine, so any label the user adds - "NR", "P", "W" - is a
+first-class grade, and marking one "ignored" keeps it out of the arithmetic while still
+showing on the course row.
+*/
+let gpaEditorCourseId = "";   // "" = school-wide scale
+
+function readGpaScale(courseId, cb) {
+    if (!courseId) {
+        chrome.storage.sync.get("gpa_calc_bounds", stored => cb((stored && stored["gpa_calc_bounds"]) || {}));
+        return;
+    }
+    chrome.storage.sync.get("custom_cards", stored => {
+        const cards = (stored && stored["custom_cards"]) || {};
+        const key = Object.keys(cards).find(k => String(k) === String(courseId));
+        cb((key && cards[key] && cards[key].gpa_bounds) || {});
+    });
+}
+
+function writeGpaScale(courseId, bounds, cb) {
+    if (!courseId) {
+        chrome.storage.sync.set({ "gpa_calc_bounds": bounds }, cb);
+        return;
+    }
+    chrome.storage.sync.get("custom_cards", stored => {
+        const cards = { ...((stored && stored["custom_cards"]) || {}) };
+        const key = Object.keys(cards).find(k => String(k) === String(courseId)) || String(courseId);
+        cards[key] = { ...(cards[key] || {}), gpa_bounds: bounds };
+        chrome.storage.sync.set({ "custom_cards": cards }, cb);
+    });
+}
+
+// Drop a course's override so it goes back to the school-wide scale.
+function clearGpaScaleOverride(courseId, cb) {
+    chrome.storage.sync.get("custom_cards", stored => {
+        const cards = { ...((stored && stored["custom_cards"]) || {}) };
+        const key = Object.keys(cards).find(k => String(k) === String(courseId));
+        if (key && cards[key]) {
+            const copy = { ...cards[key] };
+            delete copy.gpa_bounds;
+            cards[key] = copy;
+        }
+        chrome.storage.sync.set({ "custom_cards": cards }, cb);
+    });
+}
+
+function gpaScaleEditorHost() {
+    return document.querySelector("#canvasrefined-gpa-modal .cr-gpa-modal-bounds");
+}
+
+function setGpaEditorScope(courseId) {
+    gpaEditorCourseId = courseId ? String(courseId) : "";
+    const host = gpaScaleEditorHost();
+    if (host) renderGpaBoundsEditor(host, gpaEditorCourseId);
+}
+
+function renderGpaBoundsEditor(host, courseId) {
+    if (!host || !host.isConnected) return;
+    if (courseId !== undefined) gpaEditorCourseId = courseId ? String(courseId) : "";
+    const scope = gpaEditorCourseId;
+
+    readGpaScale(scope, stored => {
+        if (!host.isConnected) return;
+        // An empty override means "same as school-wide": edit a copy of the inherited rows so
+        // the first tweak starts from what the user sees, then saves as an override.
+        let bounds = stored && Object.keys(stored).length ? stored : null;
+        const inheriting = !bounds;
+        if (!bounds) bounds = scope ? { ...globalGpaScale() } : crGpa.standardBounds();
+
+        const rows = crGpa.normalizeScale(bounds);
         host.textContent = "";
-        GPA_BOUNDS_ORDER.forEach(key => {
+
+        rows.forEach(rowData => {
+            const key = rowData.label;
             const row = document.createElement("label");
             row.className = "cr-gpa-row";
+            // Labels can come from a shared theme, so they are set as text, never as markup.
             row.innerHTML =
-                '<span class="cr-gpa-chip">' + key + '</span>' +
                 '<span class="cr-gpa-field"><input class="cr-gpa-input" data-field="cutoff" type="text" inputmode="decimal"><span class="cr-gpa-suffix">%</span></span>' +
                 '<span class="cr-gpa-field"><input class="cr-gpa-input" data-field="gpa" type="text" inputmode="decimal"><span class="cr-gpa-suffix">' + getMsg("gpa_pts_abbr", "pts") + '</span></span>';
+            const chip = document.createElement("span");
+            chip.className = "cr-gpa-chip";
+            chip.textContent = key;
+            row.insertBefore(chip, row.firstChild);
             const [cutoff, gpa] = row.querySelectorAll("input");
-            cutoff.value = bounds[key].cutoff;
-            gpa.value = bounds[key].gpa;
-            const save = field => () => {
-                chrome.storage.sync.get(["gpa_calc_bounds"], existing => {
-                    chrome.storage.sync.set({ "gpa_calc_bounds": { ...existing["gpa_calc_bounds"], [key]: { ...existing["gpa_calc_bounds"][key], [field]: parseFloat(field === "cutoff" ? cutoff.value : gpa.value) } } });
+            cutoff.value = rowData.min;
+            gpa.value = rowData.ignored === true ? "" : rowData.points;
+
+            const save = (payload, done) => {
+                readGpaScale(scope, current => {
+                    const base = current && Object.keys(current).length ? current : { ...bounds };
+                    const next = { ...base, [key]: { ...(base[key] || {}), ...payload } };
+                    writeGpaScale(scope, next, () => { if (done) done(); });
                 });
             };
-            cutoff.addEventListener("change", save("cutoff"));
-            gpa.addEventListener("change", save("gpa"));
+            cutoff.addEventListener("change", () => save({ cutoff: parseFloat(cutoff.value) }));
+            // A blank points box is how a grade stays out of the maths now (NR, P, W, CR): the
+            // label still shows, the row stops contributing.
+            gpa.addEventListener("change", () => {
+                const raw = gpa.value.trim();
+                if (raw === "") save({ ignored: true });
+                else save({ gpa: parseFloat(raw), ignored: false });
+            });
+
+            const del = document.createElement("button");
+            del.type = "button";
+            del.className = "cr-gpa-del";
+            del.textContent = "\u00d7";
+            del.title = getMsg("gpa_remove_grade", "Remove this grade");
+            del.addEventListener("click", () => {
+                readGpaScale(scope, current => {
+                    const base = { ...(current && Object.keys(current).length ? current : bounds) };
+                    delete base[key];
+                    writeGpaScale(scope, base, () => renderGpaBoundsEditor(host, scope));
+                });
+            });
+            row.appendChild(del);
             host.appendChild(row);
         });
+
+        // Add a grade: any label the school uses, including one it never awards.
+        const addRow = document.createElement("div");
+        addRow.className = "cr-gpa-row cr-gpa-row-add";
+        addRow.innerHTML =
+            '<input class="cr-gpa-input cr-gpa-new-label" type="text" maxlength="4" placeholder="' + getMsg("gpa_new_grade", "Grade") + '">' +
+            '<span class="cr-gpa-field"><input class="cr-gpa-input cr-gpa-new-min" type="text" inputmode="decimal" placeholder="0"><span class="cr-gpa-suffix">%</span></span>' +
+            '<span class="cr-gpa-field"><input class="cr-gpa-input cr-gpa-new-points" type="text" inputmode="decimal" placeholder="0"><span class="cr-gpa-suffix">' + getMsg("gpa_pts_abbr", "pts") + '</span></span>';
+        const addBtn = document.createElement("button");
+        addBtn.type = "button";
+        addBtn.className = "cr-gpa-add";
+        addBtn.textContent = getMsg("gpa_add_grade", "+ Add grade");
+        addBtn.addEventListener("click", () => {
+            const label = (addRow.querySelector(".cr-gpa-new-label").value || "").trim();
+            const min = parseFloat(addRow.querySelector(".cr-gpa-new-min").value);
+            const points = parseFloat(addRow.querySelector(".cr-gpa-new-points").value);
+            if (!label) return;
+            readGpaScale(scope, current => {
+                const base = { ...(current && Object.keys(current).length ? current : bounds) };
+                base[label] = { cutoff: Number.isFinite(min) ? min : 0, gpa: Number.isFinite(points) ? points : 0 };
+                writeGpaScale(scope, base, () => renderGpaBoundsEditor(host, scope));
+            });
+        });
+        addRow.appendChild(addBtn);
+        host.appendChild(addRow);
+
         const modal = host.closest("#canvasrefined-gpa-modal");
         if (modal) {
+            // Header tells the user which scale they are editing.
+            const title = modal.querySelector(".cr-gpa-pane-scale .cr-gpa-pane-head");
+            if (title) {
+                if (!scope) {
+                    title.textContent = getMsg("gpa_grade_scale", "Grade scale");
+                } else {
+                    // Name the course the way the card names it, so the header matches the row
+                    // the user just clicked.
+                    // Read the text span, not the cell: the cell also holds the ⚙ button.
+                    const row = document.querySelector('.canvasrefined-gpa-course[data-course-id="' + scope + '"] .cr-gpa-name-text');
+                    const courseName = (row && row.textContent.trim()) || crCourseDisplayName(scope, options.custom_cards?.[scope]?.name || "");
+                    title.textContent = getMsg("gpa_scale_for_course", "Grade scale - {{COURSE}}")
+                        .replace("{{COURSE}}", courseName || getMsg("gpa_this_course", "This course"));
+                }
+            }
+            const resetBtn = modal.querySelector(".cr-gpa-scope-reset");
+            if (resetBtn) {
+                resetBtn.style.display = scope && !inheriting ? "" : "none";
+                resetBtn.onclick = () => clearGpaScaleOverride(scope, () => setGpaEditorScope(""));
+            }
             const json = JSON.stringify(bounds);
             modal.querySelectorAll(".cr-gpa-preset").forEach(btn => {
                 const preset = btn.dataset.preset === "letter" ? GPA_BY_LETTER_PRESET : GPA_PLUS_MINUS_PRESET;
@@ -9174,7 +9356,54 @@ function renderGpaBoundsEditor(host) {
     });
 }
 
+/*
+A tiny button on each course row opens the scale pane scoped to that course (user request:
+one course can need a friendlier curve than the school default). The rows live in the card
+and are moved into the modal, so the buttons are added when the modal opens and removed when
+it closes.
+*/
+// "Advanced GPA" gates the scale-editing tools. Off (the default) leaves exactly the old
+// calculator: presets plus two editable numbers per row. On adds custom grades, the
+// "In GPA" box per row and per-course scales.
+function applyGpaAdvancedMode(modal) {
+    if (!modal) return;
+    const advanced = options.gpa_advanced === true;
+    // The overlay carries the id, the styled dialog is its child: the class has to sit on
+    // the element the .cr-gpa-modal rules select, otherwise nothing but the switch changes.
+    const dialog = modal.querySelector(".cr-gpa-modal") || modal;
+    dialog.classList.toggle("is-advanced", advanced);
+    modal.classList.toggle("is-advanced", advanced);
+    const toggle = modal.querySelector("#cr-gpa-adv-toggle");
+    if (toggle) toggle.setAttribute("aria-checked", advanced ? "true" : "false");
+    if (!advanced) {
+        // Leaving advanced mode while a course scale is open would edit an invisible scale.
+        gpaEditorCourseId = "";
+    }
+}
+
+function ensureGpaRowScaleButtons() {
+    const modal = document.getElementById("canvasrefined-gpa-modal");
+    if (!modal) return;
+    modal.querySelectorAll(".canvasrefined-gpa-course").forEach(row => {
+        if (row.querySelector(".cr-gpa-scale-btn")) return;
+        const id = row.dataset.courseId || "";
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "cr-gpa-scale-btn";
+        btn.textContent = "\u2699";
+        btn.title = getMsg("gpa_course_scale", "Use a different grade scale for this course");
+        btn.addEventListener("click", (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            setGpaEditorScope(id);
+        });
+        // Last column, right after the "Save custom grade" checkbox.
+        row.appendChild(btn);
+    });
+}
+
 function closeGpaModal(dashboardContainer, container, container2) {
+    document.querySelectorAll("#canvasrefined-gpa-modal .cr-gpa-scale-btn").forEach(btn => btn.remove());
     const modal = document.getElementById("canvasrefined-gpa-modal");
     if (modal) {
         if (modal.__crKeyHandler) document.removeEventListener("keydown", modal.__crKeyHandler);
@@ -9197,6 +9426,11 @@ function openGpaModal(dashboardContainer, container, container2) {
                     <span class="cr-gpa-title">${getMsg("gpa_calculator_title", "GPA Calculator")}</span>
                     <span class="cr-gpa-subtitle">${getMsg("gpa_autosave", "Changes save automatically")}</span>
                 </div>
+                <button type="button" class="cr-gpa-adv" id="cr-gpa-adv-toggle" role="switch" aria-checked="false"
+                        title="${getMsg("gpa_advanced_hint", "Custom grades, per-course scales and grades left out of the GPA.")}">
+                    <span class="cr-gpa-adv-label">${getMsg("gpa_advanced", "Advanced GPA")}</span>
+                    <span class="cr-gpa-adv-track"><span class="cr-gpa-adv-knob"></span></span>
+                </button>
                 <div class="cr-gpa-results">
                     <div class="cr-gpa-result" data-gpa-mirror="unweighted"><span class="cr-gpa-result-value">--</span><span class="cr-gpa-result-label">${getMsg("gpa_current", "Current")}</span></div>
                     <div class="cr-gpa-result" data-gpa-mirror="weighted"><span class="cr-gpa-result-value">--</span><span class="cr-gpa-result-label">${getMsg("gpa_weighted", "Weighted")}</span></div>
@@ -9209,7 +9443,7 @@ function openGpaModal(dashboardContainer, container, container2) {
             <div class="cr-gpa-body">
                 <section class="cr-gpa-pane cr-gpa-pane-courses">
                     <div class="cr-gpa-pane-head">${getMsg("gpa_courses", "Courses")}</div>
-                    <div class="cr-gpa-colhead" aria-hidden="true"><span></span><span>${getMsg("gpa_col_course", "Course")}</span><span>${getMsg("gpa_col_grade", "Grade")}</span><span>${getMsg("gpa_col_credits", "Credits")}</span><span>${getMsg("gpa_col_course_type", "Course type")}</span><span class="cr-gpa-colhead-custom">${getMsg("gpa_col_custom_grade", "Custom grade")}</span></div>
+                    <div class="cr-gpa-colhead" aria-hidden="true"><span></span><span>${getMsg("gpa_col_course", "Course")}</span><span>${getMsg("gpa_col_grade", "Grade")}</span><span>${getMsg("gpa_col_credits", "Credits")}</span><span>${getMsg("gpa_col_course_type", "Course type")}</span><span class="cr-gpa-colhead-custom">${getMsg("gpa_save_custom", "Save custom grade")}</span><span></span></div>
                     <div class="cr-gpa-courses-host"></div>
                 </section>
                 <aside class="cr-gpa-pane cr-gpa-pane-scale">
@@ -9219,8 +9453,10 @@ function openGpaModal(dashboardContainer, container, container2) {
                         <button class="cr-gpa-preset" data-preset="letter" type="button">${getMsg("gpa_scale_letter", "Letter only")}</button>
                     </div>
                     <div class="cr-gpa-scale-head" aria-hidden="true"><span></span><span>${getMsg("gpa_min_pct", "Min %")}</span><span>GPA</span></div>
+                    <button type="button" class="cr-gpa-scope-reset" style="display:none;">${getMsg("gpa_use_school_scale", "Use the school-wide scale")}</button>
                     <div class="cr-gpa-modal-bounds"></div>
-                    <p class="cr-gpa-note">${getMsg("gpa_scale_note", "A percentage earns the GPA of the first row whose Min % is at or below it. If your school doesn't use +/- grades, set the Min % of the +/- rows to 101 to take them out of the math.")}</p>
+                    <p class="cr-gpa-note">${getMsg("gpa_scale_note", "A percentage earns the GPA of the first row whose Min % is at or below it.")}</p>
+                    <p class="cr-gpa-note cr-gpa-note-adv">${getMsg("gpa_ignore_note", "Leave a row's GPA points empty for grades that should show a letter but stay out of the maths (NR, P, W, CR).")}</p>
                 </aside>
             </div>
         </div>`;
@@ -9239,13 +9475,25 @@ function openGpaModal(dashboardContainer, container, container2) {
     container.style.display = "block";
 
     const boundsHost = modal.querySelector(".cr-gpa-modal-bounds");
-    renderGpaBoundsEditor(boundsHost);
+    gpaEditorCourseId = "";
+    applyGpaAdvancedMode(modal);
+    renderGpaBoundsEditor(boundsHost, "");
+    modal.querySelector("#cr-gpa-adv-toggle")?.addEventListener("click", () => {
+        const next = options.gpa_advanced !== true;
+        options = { ...options, gpa_advanced: next };
+        chrome.storage.sync.set({ "gpa_advanced": next });
+        applyGpaAdvancedMode(modal);
+        renderGpaBoundsEditor(boundsHost, gpaEditorCourseId);
+    });
+    // Presets replace the scale currently in the editor, so a course override can be reset
+    // to "+/-" or "letter only" without touching the school-wide scale.
     modal.querySelector('[data-preset="plusminus"]').addEventListener("click", () => {
-        chrome.storage.sync.set({ "gpa_calc_bounds": GPA_PLUS_MINUS_PRESET }, () => renderGpaBoundsEditor(boundsHost));
+        writeGpaScale(gpaEditorCourseId, JSON.parse(JSON.stringify(GPA_PLUS_MINUS_PRESET)), () => renderGpaBoundsEditor(boundsHost, gpaEditorCourseId));
     });
     modal.querySelector('[data-preset="letter"]').addEventListener("click", () => {
-        chrome.storage.sync.set({ "gpa_calc_bounds": GPA_BY_LETTER_PRESET }, () => renderGpaBoundsEditor(boundsHost));
+        writeGpaScale(gpaEditorCourseId, JSON.parse(JSON.stringify(GPA_BY_LETTER_PRESET)), () => renderGpaBoundsEditor(boundsHost, gpaEditorCourseId));
     });
+    ensureGpaRowScaleButtons();
 
     const close = () => closeGpaModal(dashboardContainer, container, container2);
     modal.__crKeyHandler = (e) => { if (e.key === "Escape") close(); };

@@ -827,9 +827,6 @@
     "gpa_col_credits": {
         "message": "Credits"
     },
-    "gpa_col_custom_grade": {
-        "message": "Custom grade"
-    },
     "gpa_col_grade": {
         "message": "Grade"
     },
@@ -876,7 +873,7 @@
         "message": "Letter only"
     },
     "gpa_scale_note": {
-        "message": "A percentage earns the GPA of the first row whose Min % is at or below it. If your school doesn't use +/- grades, set the Min % of the +/- rows to 101 to take them out of the math."
+        "message": "A percentage earns the GPA of the first row whose Min % is at or below it."
     },
     "gpa_scale_plusminus": {
         "message": "+/- Scale"
@@ -2332,5 +2329,35 @@
     },
     "file_failed": {
         "message": "That file could not be read."
+    },
+    "gpa_remove_grade": {
+        "message": "Remove this grade"
+    },
+    "gpa_new_grade": {
+        "message": "Grade"
+    },
+    "gpa_add_grade": {
+        "message": "+ Add grade"
+    },
+    "gpa_this_course": {
+        "message": "This course"
+    },
+    "gpa_scale_for_course": {
+        "message": "Grade scale - {{COURSE}}"
+    },
+    "gpa_use_school_scale": {
+        "message": "Use the school-wide scale"
+    },
+    "gpa_course_scale": {
+        "message": "Use a different grade scale for this course"
+    },
+    "gpa_advanced": {
+        "message": "Advanced GPA"
+    },
+    "gpa_advanced_hint": {
+        "message": "Custom grades, per-course scales and grades left out of the GPA."
+    },
+    "gpa_ignore_note": {
+        "message": "Leave a row's GPA points empty for grades that should show a letter but stay out of the maths (NR, P, W, CR)."
     }
 }
