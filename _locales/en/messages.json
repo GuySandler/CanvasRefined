@@ -2342,12 +2342,6 @@
     "gpa_this_course": {
         "message": "This course"
     },
-    "gpa_scale_for_course": {
-        "message": "Grade scale - {{COURSE}}"
-    },
-    "gpa_use_school_scale": {
-        "message": "Use the school-wide scale"
-    },
     "gpa_course_scale": {
         "message": "Use a different grade scale for this course"
     },
@@ -2359,5 +2353,17 @@
     },
     "gpa_ignore_note": {
         "message": "Leave a row's GPA points empty for grades that should show a letter but stay out of the maths (NR, P, W, CR)."
+    },
+    "gpa_scope_back": {
+        "message": "← All courses"
+    },
+    "gpa_scope_remove": {
+        "message": "Remove this course's scale"
+    },
+    "gpa_scope_inherits": {
+        "message": "{{COURSE}} - using the school-wide scale"
+    },
+    "gpa_scope_own": {
+        "message": "{{COURSE}} - has its own scale"
     }
 }
