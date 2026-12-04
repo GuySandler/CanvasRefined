@@ -26,8 +26,13 @@
     {
       "matches": ["https://*/*"],
       "js": ["js/gpa-core.js", "css/darkmodecss.js", "js/backgrounds.js", "js/markdown.js", "js/content.js"],
-      "css": ["css/content.css"],
       "run_at": "document_start"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["css/content.css"],
+      "matches": ["https://*/*"]
     }
   ],
   "permissions": ["storage", "unlimitedStorage"],

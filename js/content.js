@@ -1374,6 +1374,7 @@ async function reminderWatch() {
         if (document.getElementById("canvasrefined-reminders")) document.getElementById("canvasrefined-reminders").style.display = "none";
         return;
     }
+    ensureContentCss();
     const container = document.getElementById("canvasrefined-reminders") || makeElement("div", document.body, { "id": "canvasrefined-reminders" });
     container.style.display = "flex";
     container.textContent = "";
@@ -1418,6 +1419,7 @@ function updateReminders() {
 function showExampleReminder() {
     // Quiz safe mode: the preview must not pop up over a quiz page.
     if (quizSafeModeActive()) return;
+    ensureContentCss();
     const location = document.getElementById("canvasrefined-reminders") || makeElement("div", document.body, { "id": "canvasrefined-reminders" });
     if (options.remind !== true) {
         location.remove();
@@ -1429,12 +1431,45 @@ function showExampleReminder() {
 }
 
 
-// The animations stylesheet is inert until a toggle adds a class to <html>, so it goes
-// in on every matching page rather than waiting for Canvas detection.
-try {
-    injectAnimationsCss();
-} catch (e) {
-    console.warn("[Canvas Refined] could not inject animations stylesheet", e);
+/*
+Nothing from this extension should touch a page that is not Canvas.
+
+content.css used to be declared in manifest.json, so ~900 rules landed on every https site
+and any site whose markup happened to match one of them (streaming players were the reported
+case) could render wrong - a black screen in the worst case. It is injected from here now,
+only where there is UI to style: Canvas pages, and the reminder container.
+
+The animations stylesheet is inert without a class on <html>, but it is Canvas markup too,
+so it waits for the same moment.
+*/
+let contentCssRequested = false;
+
+function ensureContentCss() {
+    if (contentCssRequested) return;
+    contentCssRequested = true;
+    const url = chrome.runtime.getURL("css/content.css");
+    // A <link> is inserted synchronously, and the browser holds paint until it loads, so
+    // Canvas never flashes unstyled. If a strict page CSP blocks the extension URL the link
+    // fires "error" and the stylesheet text is injected instead.
+    const link = document.createElement("link");
+    link.id = "canvasrefined-styles";
+    link.rel = "stylesheet";
+    link.href = url;
+    link.addEventListener("error", () => {
+        fetch(url)
+            .then((response) => (response.ok ? response.text() : Promise.reject(new Error("HTTP " + response.status))))
+            .then((css) => {
+                link.remove();
+                const style = document.createElement("style");
+                style.id = "canvasrefined-styles";
+                style.textContent = css;
+                (document.head || document.documentElement).appendChild(style);
+            })
+            .catch(() => { /* nothing else to try: the page keeps its own styling */ });
+    });
+    try {
+        (document.head || document.documentElement).appendChild(link);
+    } catch (e) { /* extension context gone (update/reload): nothing to style */ }
 }
 
 /*
@@ -1794,6 +1829,13 @@ function showCanvasPrompt(courses) {
 
 function startExtension() {
     crExtensionActive = true;
+    // Before anything else: the stylesheet this page's UI depends on.
+    ensureContentCss();
+    try {
+        injectAnimationsCss();
+    } catch (e) {
+        console.warn("[Canvas Refined] could not inject animations stylesheet", e);
+    }
     // run first so a crash below can't block it
     const removeFooter = () => {
         // Quiz safe mode: Canvas' own footer stays on a quiz page.
