@@ -1512,7 +1512,7 @@
         "message": "Revert"
     },
     "revert_desc": {
-        "message": "This undoes everything the last theme you applied changed: colors, card images, font and settings."
+        "message": "This undoes every theme change since you started trying themes, or since your last import: colors, card images, font and settings."
     },
     "revert_original": {
         "message": "Revert to original"

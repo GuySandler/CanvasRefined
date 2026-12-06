@@ -2650,6 +2650,8 @@ async function setup() {
             resetArmed = false;
             resetBtn.classList.remove("armed");
             chrome.storage.sync.set(defaultOptions["sync"]);
+            // Starting from defaults means there is no "before the theme" state left to go back to.
+            await clearThemeSnapshot();
             try { await chrome.storage.local.remove("planner_cache_v1"); } catch (e) { /* nothing cached */ }
             await sendFromPopup("clearPlannerCache");
             updateStorageUsage();
@@ -3239,14 +3241,20 @@ async function getExport(storage, options) {
                 final["custom_cards"] = arr;
                 break;
             }
-            case "card_colors":
+            case "card_colors": {
                 final["card_colors"] = [];
                 try {
                     final["card_colors"] = await sendFromPopup("getcolors");
                 } catch (e) {
                     console.log(e);
                 }
+                // No Canvas tab answered: fall back to the cached per-course colours, so an
+                // export (and the theme snapshot's own palette) still carries real colours.
+                if ((!Array.isArray(final["card_colors"]) || final["card_colors"].length === 0) && storage && storage["custom_cards_3"]) {
+                    final["card_colors"] = Object.values(themeColorMap(storage["custom_cards_3"]));
+                }
                 break;
+            }
 			case "custom_styles":
 				final["custom_styles"] = storage["custom_styles"];
 				break;
@@ -3591,6 +3599,34 @@ function themeCardImageMap(cards) {
     return map;
 }
 
+/*
+The colours to put back for a snapshot: { courseId: "#rrggbb" }, taken from the cached
+per-course colours Canvas reported. Restoring this map (instead of the exported palette
+array, which is spread over the cards by position) is what makes a revert land the right
+colour on the right course even after cards were hidden, added or reordered.
+*/
+function themeColorMap(cardColors) {
+    const map = {};
+    Object.keys(cardColors || {}).forEach(id => {
+        const entry = cardColors[id];
+        const hex = entry && typeof entry.color === "string" ? entry.color.trim() : "";
+        if (!hex) return;
+        map[id] = hex.startsWith("#") ? hex : "#" + hex;
+    });
+    return map;
+}
+
+// { courseId: "rrggbb" | "#rrggbb" } → { courseId: "#rrggbb" } (the flat map form).
+function normalizeColorMap(map) {
+    const out = {};
+    Object.keys(map || {}).forEach(id => {
+        const hex = typeof map[id] === "string" ? map[id].trim() : "";
+        if (!hex) return;
+        out[id] = hex.startsWith("#") ? hex : "#" + hex;
+    });
+    return out;
+}
+
 // Snapshot taken immediately before a theme is applied so "Revert theme changes" can
 // put every value the theme changes back - including the card images and card colors,
 // which used to survive a revert.
@@ -3604,16 +3640,67 @@ async function captureThemeSnapshot() {
     // getExport flattens cards into an image list (and drops empty ones), so keep the
     // per-course mapping too: that is the only way to restore which card had which image.
     snapshot["custom_cards"] = themeCardImageMap(sync["custom_cards"]);
-    // Colors as the extension cached them; restores the todo list / rings even when no
-    // Canvas tab is open to apply the palette.
-    snapshot["__cardColors"] = sync["custom_cards_3"] || null;
+
+    /*
+    Colours, per course. Two sources, because either one on its own can be incomplete:
+    - the cached colours Canvas reported (custom_cards_3) - always available, but only
+      filled when tab icons / Better Todo / Better Sidebar are on, and only for cards the
+      extension had seen;
+    - Canvas' own /users/self/colors, via the content script - complete, but needs a tab.
+    The live answer wins; the cache fills in whatever it does not cover.
+    */
+    const cachedCards = sync["custom_cards_3"] || {};
+    const colorMap = {};
+    Object.keys(cachedCards).forEach(id => {
+        const hex = cachedCards[id] && cachedCards[id].color;
+        if (hex) colorMap[id] = hex;
+    });
+    try {
+        const live = await sendFromPopup("getcolorsmap");
+        Object.keys(live || {}).forEach(id => {
+            if (live[id]) colorMap[id] = live[id];
+        });
+    } catch (e) {
+        console.log("could not read the live card colours", e);
+    }
+    // Restoring this object also repairs the cache the extension's own UI reads.
+    const restoredCards = { ...cachedCards };
+    Object.keys(colorMap).forEach(id => {
+        restoredCards[id] = { ...(restoredCards[id] || {}), color: colorMap[id] };
+    });
+    snapshot["__cardColors"] = Object.keys(restoredCards).length ? restoredCards : null;
+    snapshot["__colorMap"] = colorMap;
+
     snapshot["__snapshotVersion"] = THEME_SNAPSHOT_VERSION;
     return snapshot;
 }
 
-async function rememberThemeSnapshot() {
+/*
+Snapshots the state a "Revert" should return to.
+
+Two rules, both learned from the same complaint ("revert went one step back instead of
+back to where I started"):
+
+- Theme buttons do not re-snapshot on every click, so hopping through several themes and
+  then pressing Revert undoes the whole round, not just the last one.
+- An import starts a new round, and so does a theme applied *after* an import. Otherwise
+  "import a theme, try another one, Revert" put back the state from before the import
+  instead of the imported theme the user wanted back.
+
+`source` is "theme" (premade/saved theme buttons) or "import" (the import box).
+*/
+async function rememberThemeSnapshot(source) {
     try {
+        const existing = await chrome.storage.local.get("previous_theme");
+        const previous = existing && existing["previous_theme"];
+        const sameRound = previous
+            && previous["__source"] === "theme"
+            && (source === "theme" || source === undefined);
+        if (sameRound) return;
         const snapshot = await captureThemeSnapshot();
+        // Recorded on the snapshot itself so the round can be recognised later. It is not a
+        // setting: importTheme ignores unknown keys.
+        snapshot["__source"] = source === "import" ? "import" : "theme";
         await chrome.storage.local.set({ "previous_theme": snapshot });
     } catch (e) {
         console.log("could not snapshot theme state", e);
@@ -3637,7 +3724,7 @@ function queueThemeWork(work) {
 // Snapshot, then apply - always in that order, one theme at a time.
 function applyThemeWithSnapshot(theme) {
     return queueThemeWork(async () => {
-        await rememberThemeSnapshot();
+        await rememberThemeSnapshot("theme");
         await importTheme(theme);
     });
 }
@@ -3651,19 +3738,30 @@ async function importTheme(theme) {
         const final = {};
         let localFinal = null;
         if (theme["__cardColors"] && typeof theme["__cardColors"] === "object") {
-            // Only a snapshot has this: restore the cached colors and repaint Canvas below.
+            // Only a snapshot has this: restore the cached colors so the extension's own UI
+            // picks them up again.
             final["custom_cards_3"] = theme["__cardColors"];
+            // Colours go back on the dashboard course by course, from the map the snapshot
+            // recorded (older snapshots only carry the cached cards).
+            const exactColors = (theme["__colorMap"] && typeof theme["__colorMap"] === "object")
+                ? normalizeColorMap(theme["__colorMap"])
+                : themeColorMap(theme["__cardColors"]);
+            if (Object.keys(exactColors).length > 0) sendFromPopup("setcolors", exactColors);
         }
         Object.keys(theme).forEach(key => {
             switch (key) {
                 case "__snapshotVersion":
                 case "__cardColors":
+                case "__colorMap":
+                case "__source":
                     break;
                 case "dark_preset":
                     changeToPresetCSS(null, theme["dark_preset"]);
                     break;
                 case "card_colors":
-                    if (Array.isArray(theme["card_colors"]) && theme["card_colors"].length > 0) {
+                    // A snapshot carries __cardColors (handled above, exactly per course);
+                    // only a real theme needs its palette spread over the cards.
+                    if (!theme["__cardColors"] && Array.isArray(theme["card_colors"]) && theme["card_colors"].length > 0) {
                         sendFromPopup("setcolors", theme["card_colors"]);
                     }
                     break;
@@ -3737,8 +3835,9 @@ function applyThemeCardImages(cards, themeCards) {
     return next;
 }
 
-// "Revert theme changes": puts back the state captured right before the last applied
-// theme, then forgets it so a second click cannot undo older manual tweaks.
+// "Revert theme changes": puts back the state captured at the start of the current round -
+// before the first theme of a run of theme-hopping, or the state an import started from -
+// then forgets it so a second click cannot undo older manual tweaks.
 // silent: report through the import box's status line instead of the global alert.
 async function revertThemeChanges(opts = {}) {
     const silent = opts.silent === true;
@@ -3765,7 +3864,7 @@ async function revertThemeChanges(opts = {}) {
 // Pasting used to import on every keystroke. Now a paste just sits in the box until
 // "Import" overwrites the current settings with the ones the theme carries (and clears
 // the text); "Revert" puts the pre-import settings back.
-const THEME_IGNORED_KEYS = ["__snapshotVersion", "__cardColors"];
+const THEME_IGNORED_KEYS = ["__snapshotVersion", "__cardColors", "__colorMap", "__source"];
 
 // Keys an export/theme may legitimately contain. Anything else is ignored, so a stray
 // paste cannot litter sync storage with arbitrary keys.
@@ -3834,7 +3933,7 @@ function setupThemeImport() {
         setStatus(getMsg("import_working", "Importing…"));
         try {
             const ok = await queueThemeWork(async () => {
-                await rememberThemeSnapshot();
+                await rememberThemeSnapshot("import");
                 return importTheme(parsed.theme);
             });
             if (!ok) {

@@ -2082,6 +2082,14 @@ function applyOptionsChanges(changes) {
 			case "custom_cards_2":
 			case "custom_cards_3":
 				customizeCards();
+				// Card colours are baked into the todo rows (strip, course name) and the
+				// progress rings, so a palette change has to rebuild the list to be seen.
+				if (document.getElementById("better-todo-main")) {
+					moreAnnouncementCount = 0;
+					moreAssignmentCount = 0;
+					clearTodoList();
+					createTodoSections(document.querySelector("#canvasrefined-todo-list"));
+				}
 				break;
 			case "todo_sections_persist":
 				// Persistence is opt-in: the moment it turns on, adopt the session's collapses;
@@ -2971,6 +2979,7 @@ function recieveMessage(request, sender, sendResponse) {
             changeColorPreset(request.options); sendResponse(true); break;
         }
         case ("getcolors"): getCardColors().then(colors => sendResponse(colors)); return true; // keep the message channel open for async sendResponse
+        case ("getcolorsmap"): getCardColorMap().then(map => sendResponse(map)); return true; // per-course colours, for theme snapshots
         case ("getGridCardCount"): {
             // Only cards actually rendered and not display:none occupy grid cells; null = no dashboard here.
             try {
@@ -3069,6 +3078,35 @@ function inspectDarkMode(withOutput = false) {
     });
     console.log("done fixing dark mode - time:", performance.now() - time, "total backgrounds changed: ", bgcount, ", total colors changed: ", textcount);
     return { "selectors": output === "" ? "no gaps determined" : output, "time": performance.now() - time };
+}
+
+/*
+Per-course card colours straight from Canvas: { "123": "#rrggbb" }.
+
+Theme snapshots need this shape rather than the positional palette getCardColors() returns:
+a revert has to put each course's own colour back. Reading the API also means the answer
+covers every course Canvas knows about, whether or not the card is on screen, and does not
+depend on the cached colours (custom_cards_3) being populated - that cache is only filled
+when tab icons, Better Todo or Better Sidebar are on, which is exactly why a revert used to
+leave some cards on the theme's colours.
+*/
+async function getCardColorMap() {
+    const map = {};
+    try {
+        const response = await pageFetch(domain + "/api/v1/users/self/colors", {
+            headers: { "accept": "application/json" }
+        });
+        if (!response.ok) return map;
+        const data = await response.json();
+        const colors = (data && data.custom_colors) || {};
+        Object.keys(colors).forEach(key => {
+            const match = key.match(/^course_(\d+)$/);
+            if (match) map[match[1]] = colors[key];
+        });
+    } catch (e) {
+        // Leave the map empty: the snapshot then falls back to the cached colours.
+    }
+    return map;
 }
 
 async function getCardColors() {
@@ -7854,9 +7892,38 @@ async function getPaletteCards() {
     return { cards, apiColors };
 }
 
-async function changeColorPreset(colors) {
+/*
+Keeps the cached per-course colours (custom_cards_3) in step with a palette we just
+applied. Theme snapshots read these instead of guessing from the page, so an apply that is
+still PUTting its colours can no longer be captured half-done - which is what made a
+revert put some of the theme's colours back.
+*/
+function crRememberAppliedCardColors(updates) {
+    const ids = Object.keys(updates || {});
+    if (!ids.length) return;
+    try {
+        chrome.storage.sync.get("custom_cards_3", stored => {
+            const cards = stored["custom_cards_3"] || {};
+            ids.forEach(id => {
+                cards[id] = { ...(cards[id] || { "url": domain }), "color": updates[id] };
+            });
+            chrome.storage.sync.set({ "custom_cards_3": cards });
+        });
+    } catch (e) { /* storage unavailable: the next palette re-reads it anyway */ }
+}
 
-    if (colors.length === 0) return;
+/*
+Applies a palette to the dashboard cards.
+
+`colors` is either the theme/export shape - an array spread over the cards in display
+order - or an exact per-course map { courseId: "#rrggbb" }. The map is what a theme revert
+sends: spreading an array by position puts the wrong colour on a course as soon as a card
+is hidden, added or reordered since the snapshot was taken.
+*/
+async function changeColorPreset(colors) {
+    const isMap = !!colors && typeof colors === "object" && !Array.isArray(colors);
+    const palette = isMap ? null : colors;
+    if (!isMap && (!Array.isArray(palette) || palette.length === 0)) return;
 
     clearInterval(changeColorInterval);
     const csrfToken = CSRFtoken();
@@ -7868,23 +7935,29 @@ async function changeColorPreset(colors) {
     // (display order - see getPaletteCards; no re-sorting here so palette
     // colors apply from the first course on screen to the last)
     const { cards: sortedCards, apiColors } = await getPaletteCards();
+    // What this call is about to set, per course, so the cache can follow the palette.
+    const applied = {};
 
     try {
         sortedCards.forEach((card, i) => {
             let course_id = card.href.split("courses/")[1];
+            let hex = isMap
+                ? (colors[course_id] || colors[String(course_id)] || null)
+                : palette[i % palette.length];
+            // A map only touches the courses it knows about; the rest keep their colour.
+            if (!hex) return;
             let previousColor = card.el
                 ? rgbToHex(card.el.querySelector(".ic-DashboardCard__header_hero").style.backgroundColor)
                 : (apiColors["course_" + course_id] || "#ffffff");
             previous.push(previousColor);
-
-            let cnum = i % colors.length;
+            applied[course_id] = hex;
 
             // paint card view or planner list avatars so it shows without a reload
             let applyColor = () => {
                 if (card.el) {
-                    card.el.querySelector(".ic-DashboardCard__header_hero").style.backgroundColor = colors[cnum];
-                    card.el.querySelector(".ic-DashboardCard__header-title span").style.color = colors[cnum];
-                    card.el.querySelector(".ic-DashboardCard__header-button-bg").style.backgroundColor = colors[cnum];
+                    card.el.querySelector(".ic-DashboardCard__header_hero").style.backgroundColor = hex;
+                    card.el.querySelector(".ic-DashboardCard__header-title span").style.color = hex;
+                    card.el.querySelector(".ic-DashboardCard__header-button-bg").style.backgroundColor = hex;
                     // after the 250ms queue lands the color, not before
                     changeGradientCards();
                 } else {
@@ -7896,7 +7969,7 @@ async function changeColorPreset(colors) {
                             (heroLink && (heroLink.getAttribute("href") || "").startsWith(coursePrefix));
                         if (inCourse) {
                             const avatar = item.querySelector(".PlannerItem-styles__avatar, .PlannerItem-styles__icon");
-                            if (avatar) avatar.style.color = colors[cnum];
+                            if (avatar) avatar.style.color = hex;
                         }
                     });
                 }
@@ -7911,7 +7984,7 @@ async function changeColorPreset(colors) {
                             'accept': 'application/json',
                             'X-CSRF-Token': csrfToken,
                         },
-                        body: JSON.stringify({ "hexcode": colors[cnum] })
+                        body: JSON.stringify({ "hexcode": hex })
                     }).then(() => applyColor());
             }
 
@@ -7925,6 +7998,7 @@ async function changeColorPreset(colors) {
     }
 
     changeGradientCards();
+    crRememberAppliedCardColors(applied);
 
     changeColorInterval = setInterval(() => {
         if (colorChanges.length > 0) {
