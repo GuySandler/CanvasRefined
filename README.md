@@ -63,7 +63,6 @@ Canvas Refined adds more with more to come! (This list will no longer be updated
   - Daily backgrounds
 - Popup UI revamp
 - NEW Better todo list
-  - Assignment streaks: consecutive days where everything due (including personal tasks) is finished; empty days pass, the flame changes colour as the streak grows, and a warning appears after 4pm if the day is still unfinished
 - Better sidebar
 - Grade analytics and history
 - Quiz safe mode (quiz pages stay stock Canvas: no custom background/sidebar/fonts/animations/custom CSS, no personal-details hiding, global search, reminders or Grade Analytics; dark mode stays on)

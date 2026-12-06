@@ -73,6 +73,8 @@ chrome.runtime.onInstalled.addListener(function () {
             "quick_links_icon_size": 36,
             "better_todo": true,
             "todo_streaks": true,
+            // Per-row subtask checklists in the Better Todo list (on by default).
+            "todo_subtasks": true,
             "todo_hr24": false,
 			"todo_separate_scrollbar": false,
             "better_sidebar": false,
@@ -154,6 +156,8 @@ chrome.runtime.onInstalled.addListener(function () {
             "gpa_calc_weighted": true,
             "gpa_advanced": false,
             "gpa_calc_show_on_hover": false,
+            // Latch for the one-time AP/IB + Honors detection pass over course names.
+            "gpa_weights_detected": false,
             "custom_styles": "",
             "imageSize": 100,
             "cardRoundness": 5,

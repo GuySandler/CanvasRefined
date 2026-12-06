@@ -222,7 +222,7 @@ const exportCardColorToggles = ["gradient_cards", "disable_color_overlay"];
 const exportCardStyles = ["customCardStyles", "imageSize", "cardRoundness", "imageRoundness", "cardSpacing", "cardWidth", "cardHeight", "cardPadding", "card_grid", "card_grid_columns", "card_grid_rows", "card_grid_column_gap", "card_grid_row_gap", "card_grid_center_rows", "card_grid_flex"];
 const exportLayout = ["full_width", "center_cards", "condensed_cards", "equal_height_cards", "remlogo", "hide_new_canvas", "hide_navbar", "hide_sidebar", "tab_icons"];
 const exportSidebar = ["better_sidebar", "sidebar_scale"];
-const exportTodo = ["better_todo", "todo_hide_feedback", "todo_hide_read", "todo_full_height", "todo_celebrations_enabled", "todo_celebrations", "todo_celebration_amount", "todo_progress_rings", "todo_timeframe", "todo_timeframe_custom_past", "todo_timeframe_custom_future", "todo_hr24", "todo_separate_scrollbar", "todo_alternate_colors", "todo_ignore_card_colors", "todo_remove_icons", "todo_show_scores", "hover_preview", "todo_sections_persist", "todo_hide_filter_notice"];
+const exportTodo = ["better_todo", "todo_hide_feedback", "todo_hide_read", "todo_full_height", "todo_celebrations_enabled", "todo_celebrations", "todo_celebration_amount", "todo_progress_rings", "todo_timeframe", "todo_timeframe_custom_past", "todo_timeframe_custom_future", "todo_hr24", "todo_separate_scrollbar", "todo_alternate_colors", "todo_ignore_card_colors", "todo_remove_icons", "todo_show_scores", "todo_subtasks", "hover_preview", "todo_sections_persist", "todo_hide_filter_notice"];
 // Animations tab: motion is visual, so it travels with themes.
 const exportAnimations = ["cr_anim_entrance", "cr_anim_card_hover", "cr_anim_list_hover", "cr_anim_control_lift", "cr_anim_rainbow_buttons", "cr_anim_card_zoom", "cr_anim_sidebar_icon", "cr_anim_press", "cr_anim_heatmap_in", "cr_anim_popup_in", "cr_anim_stagger"];
 
@@ -295,6 +295,8 @@ const defaultOptions = {
         "gpa_calc_position": "cards_end",
         "gpa_calc_align": "left",
         "gpa_calc_show_on_hover": false,
+        // Latch for the one-time AP/IB + Honors detection pass over course names.
+        "gpa_weights_detected": false,
         "focus_timer": false,
         "focus_timer_position": "cards_end",
         "focus_timer_preset_1": { "h": 0, "m": 15, "s": 0 },
@@ -331,6 +333,8 @@ const defaultOptions = {
         "quick_links_icon_size": 36,
         "better_todo": true,
         "todo_streaks": true,
+        // Per-row subtask checklists in the Better Todo list (on by default).
+        "todo_subtasks": true,
         "better_sidebar": false,
         "sidebar_scale": 100,
         "bg_opacity": 65,
@@ -2179,7 +2183,8 @@ async function setup() {
             "todo_hide_feedback",
             "todo_hide_read",
             "todo_streaks",
-			"todo_full_height",
+            "todo_subtasks",
+            "todo_full_height",
 			"device_dark",
 			"relative_dues",
 			"card_overdues",

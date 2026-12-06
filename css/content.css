@@ -112,6 +112,40 @@
 /* count badge: theme "Background Alt" surface with the theme's Text Main number;
    in light mode (no --bc vars) it falls back to the dark-mode palette pill */
 .better-todo-section-count {flex:none;margin-left:auto;background:var(--bcbackground-1,#161616);color:var(--bctext-0,#f5f5f5);border-radius:8px;padding:1px 7px;font-size:10.5px;font-weight:700;}
+/* Better Todo: subtasks (per-row checklist, options.todo_subtasks).
+   The chip sits first in the due line so a long date or score badge can never push it
+   out of the card; each checklist row is a mini version of the big todo cards: same
+   surface colour and radius, checkbox, text, delete. */
+.better-todo-subtask-toggle {display:inline-flex;align-items:center;gap:3px;flex:none;padding:1px 6px 1px 4px;border:none;border-radius:999px;background:color-mix(in srgb, var(--bctext-0,#000) 9%, transparent);color:var(--bctext-1,#050505);font-size:10.5px;font-weight:700;line-height:1.35;cursor:pointer;transition:background .2s ease,color .2s ease;}
+.better-todo-subtask-toggle:hover,.better-todo-subtask-toggle:focus-visible {background:color-mix(in srgb, var(--bctext-0,#000) 18%, transparent);color:var(--bclinks,#418df1);}
+.better-todo-subtask-toggle.better-todo-subtask-complete {color:var(--bclinks,#418df1);}
+.better-todo-subtask-toggle svg {flex:none;}
+.better-todo-subtask-count {font-variant-numeric:tabular-nums;}
+.better-todo-subtask-plus {font-size:12px;line-height:1;}
+.better-todo-subtasks {display:none;flex-direction:column;gap:4px;margin:3px 0 2px 6px;padding:0;box-sizing:border-box;}
+.better-todo-subtask {display:flex;align-items:center;gap:7px;min-height:26px;padding:4px 7px 4px 6px;border-radius:5px;box-sizing:border-box;background:var(--bcbackground-2,#d9d9d9);border:0;}
+/* Custom-drawn box: native checkboxes follow the OS colour scheme, which read as filled
+   squares on a dark theme. The element+attribute selector (and the !important resets)
+   are there because Canvas ships its own input[type=checkbox] rules that out-specify a
+   bare class selector and would otherwise add padding, margins or stray borders. */
+input.better-todo-subtask-box[type="checkbox"] {-webkit-appearance:none;appearance:none;flex:0 0 auto;width:13px;height:13px;min-width:13px;max-width:13px;min-height:13px;max-height:13px;margin:0!important;padding:0!important;border:1.5px solid var(--bctext-2,#4f4f4f)!important;border-radius:3px;background:transparent center / 8px 8px no-repeat;box-shadow:none!important;text-shadow:none!important;cursor:pointer;accent-color:var(--bclinks,#418df1);transition:background-color .15s ease,border-color .15s ease;}
+input.better-todo-subtask-box[type="checkbox"]:hover {border-color:var(--bclinks,#418df1)!important;}
+input.better-todo-subtask-box[type="checkbox"]:checked {border-color:var(--bclinks,#418df1)!important;background-color:var(--bclinks,#418df1)!important;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23ffffff' stroke-width='4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6L9 17l-5-5'/%3E%3C/svg%3E");}
+.better-todo-subtask-text {flex:1 1 auto;min-width:0;font-size:12px;line-height:1.35;color:var(--bctext-0,#000);word-break:break-word;cursor:pointer;}
+.better-todo-subtask-delete {flex:none;display:flex;align-items:center;justify-content:center;width:16px;height:16px;padding:0;border:none;border-radius:3px;background:transparent;color:var(--bctext-2,#4f4f4f);font-size:10px;line-height:1;cursor:pointer;opacity:0;transition:opacity .2s ease,color .2s ease;}
+.better-todo-subtask:hover .better-todo-subtask-delete,.better-todo-subtask-delete:focus-visible {opacity:.65;}
+.better-todo-subtask-delete:hover {opacity:1;color:#ff2d55;}
+/* Add row. Canvas' input[type=text] rules (padding, margins, height) out-specify a bare
+   class selector, which is what knocked the field and its button out of line; match them
+   with the element+attribute selector and pin both boxes to the same 26px. */
+.better-todo-subtask-add {display:flex;align-items:center;flex-wrap:nowrap;gap:5px;margin-top:1px;}
+input.better-todo-subtask-input[type="text"] {flex:1 1 auto;min-width:0;width:auto;height:26px!important;min-height:26px;max-height:26px;margin:0!important;padding:0 8px!important;border:1px solid color-mix(in srgb, var(--bctext-0,#000) 14%, transparent)!important;border-radius:5px;background:var(--bcbackground-2,#d9d9d9);color:var(--bctext-0,#000);font-family:inherit;font-size:12px!important;line-height:normal;box-sizing:border-box;box-shadow:none!important;outline:none;}
+input.better-todo-subtask-input[type="text"]::placeholder {color:var(--bctext-2,#4f4f4f);opacity:.85;}
+input.better-todo-subtask-input[type="text"]:focus {border-color:var(--bclinks,#418df1)!important;}
+button.better-todo-subtask-addbtn {flex:0 0 26px;display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;min-height:26px;margin:0!important;padding:0!important;border:0!important;border-radius:5px;background:color-mix(in srgb, var(--bctext-0,#000) 10%, transparent);color:var(--bctext-0,#000);font-family:inherit;line-height:1;box-sizing:border-box;cursor:pointer;transition:background .2s ease,color .2s ease;}
+button.better-todo-subtask-addbtn:hover {background:var(--bclinks,#418df1);color:#fff;}
+button.better-todo-subtask-addbtn svg {width:14px;height:14px;display:block;fill:currentColor;}
+@media (prefers-reduced-motion: reduce) {.better-todo-subtask-toggle,.better-todo-subtask-addbtn,.better-todo-subtask-delete,input.better-todo-subtask-box[type="checkbox"] {transition:none;}}
 .canvasrefined-todo-icon svg {height: 18px; width: 18px;margin:0}
 .canvasrefined-todoitem-course {overflow: hidden; text-overflow: ellipsis;white-space: nowrap;}
 .canvasrefined-todoitem-title {font-size: 14px;font-weight:bold;display:inline;margin-top:2px;}
@@ -530,6 +564,15 @@
 .cr-gpa-pane {min-width:0;overflow-y:auto;padding:14px 20px 20px;}
 .cr-gpa-pane-scale {border-left:1px solid var(--bcborders,#c7cdd1);padding-left:14px;}
 .cr-gpa-pane-head {font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--bctext-2,#9aa3ab);margin:0 0 10px;}
+/* Courses head carries the "auto-detect types" action and its result. */
+.cr-gpa-pane-head-row {display:flex;align-items:center;gap:8px;}
+.cr-gpa-pane-head-row > span:first-child {flex:0 0 auto;}
+.cr-gpa-detect-status {flex:1 1 auto;min-width:0;text-transform:none;letter-spacing:0;font-weight:600;color:var(--bctext-2,#9aa3ab);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.cr-gpa-detect {flex:0 0 auto;display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border:1px solid var(--bcborders,#c7cdd1);border-radius:999px;background:transparent;color:var(--bctext-2,#9aa3ab);font:inherit;font-size:10.5px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;cursor:pointer;transition:background .15s ease,color .15s ease,border-color .15s ease;}
+.cr-gpa-detect:hover {background:color-mix(in srgb, var(--bctext-0,#2d3b45) 9%, transparent);color:var(--bctext-0,#2d3b45);border-color:var(--bctext-2,#9aa3ab);}
+.cr-gpa-detect:active {transform:translateY(.5px);}
+.cr-gpa-detect:disabled {opacity:.55;cursor:default;}
+.cr-gpa-detect svg {flex:none;opacity:.85;}
 .cr-gpa-modal .canvasrefined-gpa {display:block!important;margin:0;padding:0;border:none;box-shadow:none!important;overflow:visible;position:static;background:transparent!important;border-radius:0;}
 .cr-gpa-modal .canvasrefined-gpa .canvasrefined-gpa-header {display:none;}
 .cr-gpa-modal .canvasrefined-gpa-courses-container {margin:0;width:100%;overflow:visible;}

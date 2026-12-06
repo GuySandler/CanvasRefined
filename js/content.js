@@ -684,10 +684,23 @@ function isDashboardPage() {
 // panel) stay visible, but positioned at the bottom-right corner *of the #content area*
 // (never over the right sidebar) and kept in sync as that area resizes or scrolls.
 const OVERLAY_HOST_INSET = 24;
+// While admiring the background the page is faded out, so there is no content column left
+// to hug: the info box and the "show Canvas again" button move to the absolute bottom-right
+// corner of the screen (0 = flush with the corner).
+const ADMIRE_HOST_INSET = 12;
+
+// Admire-mode state, declared here because overlayHostOffsets() below reads it.
+let admireOverlayEl = null;
+let admireActive = false;
+let admireHiddenEls = [];
 
 // Where the host should sit: inside the content box, clamped to the viewport so it can
 // never be scrolled out of sight.
 function overlayHostOffsets() {
+    // Admire mode: the whole UI is hidden, so pin the remaining controls to the screen's
+    // bottom-right corner instead of the (invisible) content column's corner, which can sit
+    // halfway up a short dashboard.
+    if (admireActive) return { right: ADMIRE_HOST_INSET, bottom: ADMIRE_HOST_INSET };
     const content = getContentMainEl();
     const rect = content && content.getBoundingClientRect ? content.getBoundingClientRect() : null;
     if (!rect || rect.width === 0) {
@@ -906,9 +919,6 @@ function removeNasaInfoOverlay() {
 // ===================== Admire background =====================
 // A button that fades the whole Canvas UI away, leaving the wallpaper, this button and
 // the NASA info panel - a "just look at my background" view.
-let admireOverlayEl = null;
-let admireActive = false;
-let admireHiddenEls = [];
 
 const ADMIRE_EXPAND_SVG = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#e2e2e2" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 3 21 3 21 9"></polyline><polyline points="9 21 3 21 3 15"></polyline><line x1="21" y1="3" x2="14" y2="10"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg>';
 const ADMIRE_COLLAPSE_SVG = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#e2e2e2" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 14 10 14 10 20"></polyline><polyline points="20 10 14 10 14 4"></polyline><line x1="14" y1="10" x2="21" y2="3"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg>';
@@ -1921,6 +1931,9 @@ function startExtension() {
 
     chrome.storage.onChanged.addListener(applyOptionsChanges);
 
+    // Preload Better Todo subtasks (storage.local) so the first list render has them ready.
+    todoSubtasksLoad();
+
     console.log("Canvas Refined - running");
 }
 
@@ -2113,6 +2126,7 @@ function applyOptionsChanges(changes) {
 			case "todo_ignore_card_colors":
 			case "todo_remove_icons":
 			case "todo_show_scores":
+			case "todo_subtasks":
 			case "custom_cards_3":
 				if (options.better_todo && document.getElementById("better-todo-main")) {
 					moreAnnouncementCount = 0;
@@ -2785,6 +2799,32 @@ async function applyCustomBackground() {
                 ? `background: none !important;`
                 : `background: var(--bcbackground-0) !important;`}
         }
+        /* Widgets follow the cards: otherwise a glass card grid sits next to a row of
+           opaque widget slabs. Same surface, same blur, so they read as one material. */
+        ${cardTransparency ? `
+        .canvasrefined-widget-card,
+        .canvasrefined-dashboard-notes {
+            background-color: color-mix(in srgb, var(--bcbackground-0), transparent ${cardTransparent}%) !important;
+            backdrop-filter: blur(${cardBlur}px) saturate(120%) !important;
+            -webkit-backdrop-filter: blur(${cardBlur}px) saturate(120%) !important;
+        }
+        /* Breathing and Daily Quote paint an accent gradient over the surface: keep the
+           tint, drop the opaque fill (the base colour above shows through). */
+        .canvasrefined-widget-card.canvasrefined-breathing {
+            background-image: linear-gradient(160deg, color-mix(in srgb, #6ea8ff 14%, transparent), transparent) !important;
+        }
+        .canvasrefined-widget-card.canvasrefined-quotes {
+            background-image: linear-gradient(150deg, color-mix(in srgb, #b98cff 14%, transparent), transparent) !important;
+        }
+        /* One glass layer per widget: the panel inside the notes card must not stack a
+           second tint and blur on top of it. */
+        .canvasrefined-dashboard-notes .canvasrefined-notes-surface,
+        .canvasrefined-dashboard-notes .canvasrefined-notes-toolbar {
+            background: transparent !important;
+            backdrop-filter: none !important;
+            -webkit-backdrop-filter: none !important;
+        }
+        ` : ""}
         tr.student_assignment.assignment_graded.editable > * {
             border:none!important
         }`; 
@@ -4927,6 +4967,10 @@ async function createTodoSections(location) {
 	if (!location || !assignments || typeof assignments.then !== "function") return;
 	// Render-generation guard: capture the counter at call time and bail if a newer render started.
 	const renderGen = ++todoRenderGen;
+	// Warm the subtask cache without awaiting: everything below must stay synchronous so the
+	// caller's `.recent_feedback` block still lands after the header (it is appended right
+	// after this function returns). The render itself waits for the read further down.
+	todoSubtasksLoad();
 	// The streak card lives above the list header and is re-rendered on every rebuild.
 	crStreakRender(location);
 	crStreakStartTicker();
@@ -5121,6 +5165,20 @@ async function createTodoSections(location) {
                 style: "background-color:#ff0000;width:15px;height:15px;border-radius:50%;font-size:12px;position:absolute;top:-7px;left:16px;display:flex;justify-content:center;align-items:center;", // TODO: theme compatibility
                 innerHTML: `<span style="color:white;">${isAnnoucementBadge}</span>`
             })
+		}
+
+		// Checklists come from storage.local. In practice they are already cached (see the
+		// preload in the init path); if the very first read has not landed yet, render once it
+		// does instead of drawing rows without their progress chips.
+		if (betterTodoFilter !== "announcements" && !todoSubtasksLoaded) {
+			todoSubtasksLoad().then(() => {
+				if (renderGen !== todoRenderGen) return;
+				const loc = document.querySelector("#canvasrefined-todo-list");
+				if (!loc) return;
+				clearTodoList();
+				createTodoSections(loc);
+			}).catch(err => console.warn("Canvas Refined - todo re-render after subtask load failed", err));
+			return;
 		}
 
 		domContainers = {};
@@ -5607,9 +5665,294 @@ async function loadTodoScores(items) {
     });
 }
 
+/*
+Subtasks
+
+Each todo row can carry its own checklist. Subtasks are local-only (Canvas has no
+sub-item API) and live in chrome.storage.local keyed by todoPinKey(item) -
+"type_id" - because a list per item easily blows past sync's 8KB per-item quota.
+
+options.todo_subtasks (on by default) gates the whole feature: with it off no chip,
+panel or listener is added, so a row looks exactly like it did before the feature
+existed. Turning it off never deletes anything; the data is still there when it comes
+back on.
+
+Open/closed state: a row that already has subtasks opens by default, so a checklist is
+visible without a click. Only an explicit open/close click is recorded (session-only,
+like the due-date section collapses); it survives re-renders, including the full
+rebuild that completing an item triggers.
+
+Entries are deliberately never pruned. An item leaving the timeframe (or being deleted
+in Canvas) is not proof the checklist is unwanted, and even a few hundred short strings
+are negligible against storage.local's quota.
+*/
+const TODO_SUBTASKS_STORAGE_KEY = "todo_subtasks_v1";
+// { "assignment_123": [{ id, text, done }] }
+let todoSubtasks = {};
+let todoSubtasksLoaded = false;
+let todoSubtasksLoadPromise = null;
+// Explicit per-item open/close clicks. Anything absent follows the data: open when the
+// item has subtasks, closed when it has none.
+const todoSubtasksOpenState = new Map();
+const TODO_SUBTASK_MAX_LENGTH = 300;
+
+function todoSubtasksEnabled() {
+    return options.todo_subtasks !== false;
+}
+
+function todoSubtaskKey(item) {
+    return todoPinKey(item);
+}
+
+// Effective open state: an explicit click wins, otherwise a checklist opens itself.
+function todoSubtasksRowOpen(item) {
+    const key = todoSubtaskKey(item);
+    if (todoSubtasksOpenState.has(key)) return todoSubtasksOpenState.get(key) === true;
+    return getTodoSubtasks(item).length > 0;
+}
+
+function todoSubtasksLoad() {
+    if (todoSubtasksLoaded) return Promise.resolve(todoSubtasks);
+    if (todoSubtasksLoadPromise) return todoSubtasksLoadPromise;
+    todoSubtasksLoadPromise = new Promise(resolve => {
+        try {
+            chrome.storage.local.get(TODO_SUBTASKS_STORAGE_KEY, res => {
+                const data = res && res[TODO_SUBTASKS_STORAGE_KEY];
+                todoSubtasks = (data && typeof data === "object" && !Array.isArray(data)) ? data : {};
+                todoSubtasksLoaded = true;
+                resolve(todoSubtasks);
+            });
+            // Never hold up the list if the storage callback goes missing.
+            setTimeout(() => {
+                if (!todoSubtasksLoaded) {
+                    todoSubtasksLoaded = true;
+                    resolve(todoSubtasks);
+                }
+            }, 1500);
+        } catch (e) {
+            // Storage unavailable: run with an empty map rather than blocking the list.
+            todoSubtasksLoaded = true;
+            resolve(todoSubtasks);
+        }
+    });
+    return todoSubtasksLoadPromise;
+}
+
+function todoSubtasksSave() {
+    try {
+        const payload = {};
+        payload[TODO_SUBTASKS_STORAGE_KEY] = todoSubtasks;
+        const write = chrome.storage.local.set(payload);
+        // MV3 returns a promise: a quota/IO failure must not surface as an unhandled rejection.
+        if (write && typeof write.catch === "function") write.catch(() => {});
+    } catch (e) {
+        logError(e);
+    }
+}
+
+function getTodoSubtasks(item) {
+    const list = todoSubtasks[todoSubtaskKey(item)];
+    return Array.isArray(list) ? list : [];
+}
+
+function setTodoSubtasksForItem(item, list) {
+    const key = todoSubtaskKey(item);
+    if (list && list.length) todoSubtasks[key] = list;
+    else delete todoSubtasks[key];
+    todoSubtasksSave();
+}
+
+function newTodoSubtaskId() {
+    return "s" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+}
+
+// Returns true when the text was worth storing.
+function addTodoSubtask(item, text) {
+    const clean = String(text == null ? "" : text).trim();
+    if (!clean) return false;
+    const list = getTodoSubtasks(item).slice();
+    list.push({ id: newTodoSubtaskId(), text: clean.slice(0, TODO_SUBTASK_MAX_LENGTH), done: false });
+    setTodoSubtasksForItem(item, list);
+    return true;
+}
+
+function toggleTodoSubtask(item, id, done) {
+    const list = getTodoSubtasks(item).map(sub => (
+        sub && sub.id === id ? { id: sub.id, text: sub.text, done: done } : sub
+    ));
+    setTodoSubtasksForItem(item, list);
+}
+
+function deleteTodoSubtask(item, id) {
+    const list = getTodoSubtasks(item).filter(sub => !sub || sub.id !== id);
+    setTodoSubtasksForItem(item, list);
+}
+
+function todoSubtaskProgress(item) {
+    const list = getTodoSubtasks(item);
+    let done = 0;
+    list.forEach(sub => { if (sub && sub.done === true) done++; });
+    return { total: list.length, done: done };
+}
+
+// Plus glyph for the add-subtask button (SVG instead of a bare "+" so it centres exactly).
+const TODO_SUBTASK_ADD_SVG = '<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><path d="M13 3C13 2.44772 12.5523 2 12 2C11.4477 2 11 2.44772 11 3V11H3C2.44772 11 2 11.4477 2 12C2 12.5523 2.44772 13 3 13H11V21C11 21.5523 11.4477 22 12 22C12.5523 22 13 21.5523 13 21V13H21C21.5523 13 22 12.5523 22 12C22 11.4477 21.5523 11 21 11H13V3Z" fill="currentColor"/></svg>';
+
+const TODO_SUBTASK_CHEVRON_SVG = '<svg viewBox="0 0 24 24" width="9" height="9" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="transition:transform .2s ease;"><path d="M9 6l6 6l-6 6"/></svg>';
+
+// "▸ 2/3" chip ahead of the due date. No subtasks yet: a small "+" that opens the row.
+function paintTodoSubtaskToggle(button, item) {
+    if (!button) return;
+    const progress = todoSubtaskProgress(item);
+    const open = todoSubtasksRowOpen(item);
+    const count = progress.total
+        ? '<span class="better-todo-subtask-count">' + progress.done + "/" + progress.total + "</span>"
+        : '<span class="better-todo-subtask-plus">+</span>';
+    button.innerHTML = TODO_SUBTASK_CHEVRON_SVG + count;
+    button.title = progress.total
+        ? getMsg("todo_subtasks_toggle", "Subtasks")
+        : getMsg("todo_subtasks_add", "Add subtasks");
+    button.setAttribute("aria-expanded", open ? "true" : "false");
+    button.classList.toggle("better-todo-subtask-complete", progress.total > 0 && progress.done === progress.total);
+    const chevron = button.querySelector("svg");
+    if (chevron) chevron.style.transform = open ? "rotate(90deg)" : "rotate(0deg)";
+}
+
+function createTodoSubtaskToggle(item, assignment) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "better-todo-subtask-toggle";
+    paintTodoSubtaskToggle(button, item);
+    button.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        toggleTodoSubtasksPanel(item, assignment);
+    });
+    return button;
+}
+
+// Repaints the chip and keeps the panel's visibility authoritative: the chip's
+// aria-expanded must never disagree with what is on screen.
+function refreshTodoSubtaskToggle(assignment, item) {
+    if (!assignment) return;
+    paintTodoSubtaskToggle(assignment.querySelector(".better-todo-subtask-toggle"), item);
+    const panel = assignment.querySelector(".better-todo-subtasks");
+    if (panel) panel.style.display = todoSubtasksRowOpen(item) ? "flex" : "none";
+}
+
+// Rebuilds the checklist from storage. Cheap: a handful of nodes per item.
+function renderTodoSubtasksPanel(panel, item) {
+    if (!panel) return;
+    panel.innerHTML = "";
+    const list = getTodoSubtasks(item);
+
+    list.forEach(sub => {
+        if (!sub) return;
+        const row = makeElement("div", panel, { className: "better-todo-subtask" });
+        const box = makeElement("input", row, { type: "checkbox", className: "better-todo-subtask-box" });
+        box.checked = sub.done === true;
+        box.setAttribute("aria-label", sub.text);
+        const label = makeElement("span", row, { className: "better-todo-subtask-text", textContent: sub.text });
+        const paintDone = (done) => {
+            label.style.textDecoration = done ? "line-through" : "none";
+            label.style.opacity = done ? ".55" : "1";
+        };
+        paintDone(box.checked);
+        box.addEventListener("change", () => {
+            toggleTodoSubtask(item, sub.id, box.checked);
+            paintDone(box.checked);
+            refreshTodoSubtaskToggle(panel.parentElement, item);
+        });
+        label.addEventListener("click", () => {
+            box.checked = !box.checked;
+            box.dispatchEvent(new Event("change"));
+        });
+        const remove = makeElement("button", row, {
+            type: "button",
+            className: "better-todo-subtask-delete",
+            innerHTML: '&#10005;',
+            title: getMsg("todo_subtasks_delete", "Delete subtask"),
+        });
+        remove.addEventListener("click", (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            deleteTodoSubtask(item, sub.id);
+            // Deleting the last row would flip the auto-open default shut mid-edit, taking the
+            // add box with it; pin this row open instead so the user can keep going.
+            if (!getTodoSubtasks(item).length) todoSubtasksOpenState.set(todoSubtaskKey(item), true);
+            renderTodoSubtasksPanel(panel, item);
+            refreshTodoSubtaskToggle(panel.parentElement, item);
+        });
+    });
+
+    // Add row. Deliberately not a <form>: Canvas nests the sidebar inside its own forms
+    // in places, and a submit here must never reach the page. Enter is handled directly.
+    const addRow = makeElement("div", panel, { className: "better-todo-subtask-add" });
+    const input = makeElement("input", addRow, { type: "text", className: "better-todo-subtask-input" });
+    input.placeholder = getMsg("todo_subtasks_placeholder", "Add a subtask");
+    input.maxLength = TODO_SUBTASK_MAX_LENGTH;
+    input.setAttribute("aria-label", getMsg("todo_subtasks_placeholder", "Add a subtask"));
+    const submit = makeElement("button", addRow, { type: "button", className: "better-todo-subtask-addbtn", innerHTML: TODO_SUBTASK_ADD_SVG });
+    submit.setAttribute("aria-label", getMsg("todo_subtasks_add", "Add subtasks"));
+    const commit = () => {
+        if (!addTodoSubtask(item, input.value)) return;
+        renderTodoSubtasksPanel(panel, item);
+        refreshTodoSubtaskToggle(panel.parentElement, item);
+        // Keep the caret in the box so several subtasks can be typed in a row.
+        const nextInput = panel.querySelector(".better-todo-subtask-input");
+        if (nextInput) nextInput.focus();
+    };
+    submit.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        commit();
+    });
+    input.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+            e.preventDefault();
+            e.stopPropagation();
+            commit();
+        } else if (e.key === "Escape") {
+            e.stopPropagation();
+            input.blur();
+        }
+    });
+}
+
+function buildTodoSubtasksPanel(item, assignment) {
+    const panel = makeElement("div", assignment, { className: "better-todo-subtasks" });
+    renderTodoSubtasksPanel(panel, item);
+    panel.style.display = todoSubtasksRowOpen(item) ? "flex" : "none";
+    return panel;
+}
+
+function toggleTodoSubtasksPanel(item, assignment) {
+    const key = todoSubtaskKey(item);
+    const panel = assignment.querySelector(".better-todo-subtasks");
+    const wasOpen = todoSubtasksRowOpen(item);
+    // Record the click so this row stops following the data (open when it has subtasks).
+    todoSubtasksOpenState.set(key, !wasOpen);
+    if (panel) {
+        if (wasOpen) {
+            panel.style.display = "none";
+        } else {
+            renderTodoSubtasksPanel(panel, item);
+            panel.style.display = "flex";
+            // Empty list: jump straight into the input so adding is one click.
+            if (!getTodoSubtasks(item).length) {
+                const input = panel.querySelector(".better-todo-subtask-input");
+                if (input) input.focus();
+            }
+        }
+    }
+    refreshTodoSubtaskToggle(assignment, item);
+}
+
 function populateAssignments(iscompleted = false) {
 	const today = new Date();
 	today.setHours(0,0,0,0);
+	// Read once per render: the setting only changes through a full re-render.
+	const subtasksVisible = todoSubtasksEnabled();
     let assignments = (iscompleted ? completed : assignmentsDue).slice();
     if (iscompleted) {
         assignments.sort((a, b) => {
@@ -5736,7 +6079,10 @@ function populateAssignments(iscompleted = false) {
 				<div style="display:flex;flex-direction:column;gap:3px;">
 					<span style="color:${classNameColor};font-size:12px;margin-top:-2px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;box-sizing:border-box;padding-right:22px;">${anonCourseNameForItem(item)}</span>
 					<a href="${taskHref}"${crLinkTargetAttr()} style="color:inherit;text-decoration:none;font-weight:bold;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-sizing:border-box;padding-right:28px;margin-top:-5px;">${anonTitleForItem(item)}</a>
-					<span style="color:var(--bctext-0);font-size:12px;margin-top:-5px;">${dueLabel}${scoreBadge}</span>
+					<div style="display:flex;align-items:center;gap:6px;min-width:0;margin-top:-5px;">
+						${subtasksVisible ? '<span class="better-todo-subtask-slot" style="display:inline-flex;flex:0 0 auto;"></span>' : ""}
+						<span style="color:var(--bctext-0);font-size:12px;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${dueLabel}${scoreBadge}</span>
+					</div>
 				</div>
 				${editButtonSvg}
 				<svg class="better-todo-assignment-checkmark" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" style="width:15px;height:15px;position:absolute;top:0px;right:5px;opacity:0.3;transition:all .3s ease;cursor:pointer;" onmouseover="this.style.opacity='1'" onmouseout="this.style.opacity='0.3'"${(iscompleted && wasSubmitted) ? ` title="${getMsg("submitted_return_title", "Submitted to Canvas - clicking sends it back to Tasks (locally)")}"` : ""}>
@@ -5769,7 +6115,18 @@ function populateAssignments(iscompleted = false) {
 				openTaskForEdit(item);
 			});
 		}
-		attachTodoHoverPreview(assignment, item);
+		// Anchor the hover preview to the card row, not the whole wrapper: the wrapper now also
+		// holds the subtask checklist, and a preview must not pop up over a checklist being edited.
+		attachTodoHoverPreview(assignment.firstElementChild || assignment, item);
+
+		// Subtasks (options.todo_subtasks, on by default): chip ahead of the due date plus a
+		// checklist panel below the row. Off means nothing is added at all.
+		if (subtasksVisible && assignment) {
+			const slot = assignment.querySelector(".better-todo-subtask-slot");
+			const subtaskToggle = createTodoSubtaskToggle(item, assignment);
+			if (slot) slot.appendChild(subtaskToggle);
+			buildTodoSubtasksPanel(item, assignment);
+		}
 	});
 
 	if (options.todo_show_scores === true) loadTodoScores(iscompleted ? completed : assignmentsDue);
@@ -8842,6 +9199,176 @@ function gpaScaleFor(courseId) {
     return globalGpaScale();
 }
 
+/*
+Course-type detection.
+
+Canvas puts the level in the course name ("AP Biology", "IB History HL", "Honors
+Chemistry", "Honours Physics"), and the calculator already knows what to do with the two
+outcomes: "ap" adds +1 to the grade's points, "honors" adds +0.5. Detection therefore only
+has to answer "is this AP/IB, Honors, or neither".
+
+Everything is matched with word boundaries: an "AP" inside "Applied" or an "IB" inside
+"Iberian" must not count, while "A.P." and "I.B." must. The Canvas name is searched first,
+then the course code (see the compact prefixes below), because some schools only mark the
+level in the code.
+
+The result is applied once, when GPA calc is first switched on (latched by
+gpa_weights_detected), and any time from the button in the calculator. The automatic pass
+only fills courses still sitting on the default "regular", so a manual choice is never
+overwritten; the button re-runs detection on purpose, so it does reclassify - but it still
+leaves "Do not count" alone, because that is an exclusion, not a level.
+*/
+const GPA_COURSE_TYPE_PATTERNS = [
+    // Pre-AP / Pre-IB are the honours-level feeder courses, not college-level ones, so this
+    // has to be tested before the plain AP/IB pattern below.
+    { weight: "honors", re: /\bPRE[\s-]?A\.?P\.?\b|\bPRE[\s-]?I\.?B\.?\b/i },
+    { weight: "ap", re: /\bA\.?P\.?\b|\bADVANCED\s+PLACEMENT\b|\bI\.?B\.?\b|\bINTERNATIONAL\s+BACCALAUREATE\b/i },
+    { weight: "honors", re: /\bHONOU?RS?\b/i },
+];
+
+/*
+Course codes are hyphenated and compact ("APBIO-1", "APUSH2", "IBHL", "HNRS-101"), so the
+level is often the first token rather than a word of its own. Only a code whose first token
+is exactly AP / IB / an unambiguous compact AP prefix / HON(HNRS) counts - guessing from a
+bare "AP"/"IB" letter pair inside any code would misfire on ordinary course codes.
+*/
+const GPA_CODE_AP_PREFIXES = [
+    "APUSH", "APBIO", "APCHEM", "APPHYS", "APHUG", "APES", "APWH", "APWORLD", "APLANG",
+    "APLIT", "APCALC", "APSTATS", "APSTAT", "APGOV", "APPSYCH", "APEURO", "APART",
+    "APMUSIC", "APCS", "APCSP", "IBSL", "IBHL", "IBDP", "IBHL1", "IBHL2", "IBSL1", "IBSL2",
+];
+const GPA_CODE_HONORS_PREFIXES = ["HON", "HNRS", "HONORS", "HONOURS", "HONS"];
+
+function detectGpaCourseTypeFromCode(code) {
+    const raw = String(code == null ? "" : code).trim().toUpperCase();
+    if (!raw) return null;
+    if (/^PRE[\s-]?(?:AP|IB)/.test(raw)) return "honors";
+    const first = raw.split(/[^A-Z0-9]+/).filter(Boolean)[0] || "";
+    if (!first) return null;
+    if (first === "AP" || first === "IB") return "ap";
+    if (GPA_CODE_AP_PREFIXES.includes(first)) return "ap";
+    if (GPA_CODE_HONORS_PREFIXES.includes(first)) return "honors";
+    // "IBHL2" / "APBIO1": a known prefix with the section number glued on.
+    const trimmed = first.replace(/\d+$/, "");
+    if (trimmed !== first) {
+        if (GPA_CODE_AP_PREFIXES.includes(trimmed)) return "ap";
+        if (GPA_CODE_HONORS_PREFIXES.includes(trimmed)) return "honors";
+    }
+    return null;
+}
+
+// Names first (Canvas spells the level out there), then the course code.
+function detectGpaCourseType(name, code) {
+    const text = typeof name === "string" ? name : "";
+    if (text.trim()) {
+        for (let i = 0; i < GPA_COURSE_TYPE_PATTERNS.length; i++) {
+            if (GPA_COURSE_TYPE_PATTERNS[i].re.test(text)) return GPA_COURSE_TYPE_PATTERNS[i].weight;
+        }
+    }
+    return detectGpaCourseTypeFromCode(code);
+}
+
+// Pure: which custom_cards entries a detection pass would change.
+// opts.overwrite === false only fills courses still on the default "regular".
+function gpaCourseTypeUpdates(courses, cards, opts) {
+    const overwrite = !opts || opts.overwrite !== false;
+    const updates = {};
+    let count = 0;
+    let applicable = 0;
+    let detectedCount = 0;
+    (Array.isArray(courses) ? courses : []).forEach(course => {
+        if (!course || course.id == null) return;
+        const key = String(course.id);
+        const stored = cards ? cards[key] : null;
+        if (!stored) return;                       // not a course the calculator lists
+        if (stored.hidden === true) return;        // hidden from the dashboard
+        applicable++;
+        if (stored.weight === "dnc") return;       // excluded from the GPA on purpose
+        // Canvas' own text first: a renamed card must not change what is detected.
+        const detected = detectGpaCourseType(
+            course.name || stored.origName || stored.fullName,
+            course.course_code || stored.origCode || stored.default
+        );
+        if (!detected) return;
+        detectedCount++;
+        if (!overwrite && stored.weight && stored.weight !== "regular") return;
+        if (stored.weight === detected) return;
+        updates[key] = { ...stored, weight: detected };
+        count++;
+    });
+    return { updates, count, applicable, detected: detectedCount };
+}
+
+// Repaints the per-course type dropdowns after a pass, without rebuilding the rows.
+function refreshGpaCourseTypes() {
+    document.querySelectorAll(".canvasrefined-gpa-course").forEach(row => {
+        const select = row.querySelector(".canvasrefined-course-weight");
+        if (!select) return;
+        // Rows with no grade are parked on "Do not count" when they are built; keep them there.
+        if (row.dataset.gpaHasGrade !== "true") return;
+        const stored = options.custom_cards?.[row.dataset.courseId];
+        if (stored && typeof stored.weight === "string") select.value = stored.weight;
+    });
+}
+
+function emptyGpaTypeResult() {
+    return { updates: {}, count: 0, detected: 0, applicable: 0 };
+}
+
+/*
+Runs a detection pass over the given courses (or the cached grade list). Writes the changed
+weights back and latches gpa_weights_detected so the automatic pass never repeats. Resolves
+to { updates, count, detected, applicable } - count is what changed, detected is how many
+courses matched a type at all.
+*/
+async function applyGpaCourseTypes(courses, opts) {
+    let list = courses;
+    if (!Array.isArray(list)) {
+        try { list = await getGrades(); } catch (e) { list = null; }
+    }
+    if (!Array.isArray(list) || !list.length) return emptyGpaTypeResult();
+    const stored = await new Promise(resolve => {
+        try { chrome.storage.sync.get("custom_cards", s => resolve((s && s.custom_cards) || {})); }
+        catch (e) { resolve({}); }
+    });
+    const result = gpaCourseTypeUpdates(list, stored, opts);
+    if (result.count > 0) {
+        // Re-read and patch only the weight of entries that still exist: a credits/name
+        // edit saved while this pass was running must not be rolled back by our copy.
+        const fresh = await new Promise(resolve => {
+            try { chrome.storage.sync.get("custom_cards", s => resolve((s && s.custom_cards) || {})); }
+            catch (e) { resolve(stored); }
+        });
+        const nextCards = { ...fresh };
+        Object.keys(result.updates).forEach(id => {
+            if (nextCards[id]) nextCards[id] = { ...nextCards[id], weight: result.updates[id].weight };
+        });
+        chrome.storage.sync.set({ custom_cards: nextCards });
+        // Mirror locally so the rows repaint now instead of after the storage round trip.
+        options = { ...options, custom_cards: nextCards };
+        refreshGpaCourseTypes();
+        calculateGPA2();
+    }
+    // Latch only when the pass could actually see the calculator's courses; otherwise the
+    // one automatic chance would be spent before custom_cards exists.
+    if (result.applicable > 0 && options.gpa_weights_detected !== true) {
+        chrome.storage.sync.set({ gpa_weights_detected: true });
+        options = { ...options, gpa_weights_detected: true };
+    }
+    return result;
+}
+
+// The automatic half: exactly once, the first time GPA calc renders with courses in hand.
+let gpaCourseTypeRun = null;
+function maybeApplyGpaCourseTypes(courses) {
+    if (options.gpa_weights_detected === true) return Promise.resolve(0);
+    if (gpaCourseTypeRun) return gpaCourseTypeRun;
+    gpaCourseTypeRun = applyGpaCourseTypes(courses, { overwrite: false })
+        .catch(e => { logError(e); return emptyGpaTypeResult(); })
+        .then(result => { gpaCourseTypeRun = null; return result.count; });
+    return gpaCourseTypeRun;
+}
+
 function changeGPASettings(course_id, update) {
     calculateGPA2();
     chrome.storage.sync.get(["custom_cards", "cumulative_gpa"], storage => {
@@ -8902,6 +9429,9 @@ function createGPACalcCourse(location, course) {
     }
 
     if (course.id !== "cumulative") {
+        // Recorded so a later type refresh knows this row was parked on "Do not count"
+        // because it has no grade, and must stay there.
+        courseContainer.dataset.gpaHasGrade = (courseGrade || customs["gr"] !== null) ? "true" : "false";
         let weightSelections = makeElement("form", courseContainer, { "className": "canvasrefined-course-weights" });
         weightSelections.innerHTML = '<select name="weight-selection" class="canvasrefined-course-weight"><option value="dnc">' + (chrome.i18n.getMessage("gpa_weight_dnc") || "Do not count") + '</option><option value="regular">' + (chrome.i18n.getMessage("gpa_weight_regular") || "Regular/College") + '</option><option value="honors">' + (chrome.i18n.getMessage("gpa_weight_honors") || "Honors") + '</option><option value="ap">' + (chrome.i18n.getMessage("gpa_weight_ap") || "AP/IB") + '</option></select>';
         let weightChanger = weightSelections.querySelector(".canvasrefined-course-weight");
@@ -9497,7 +10027,15 @@ function openGpaModal(dashboardContainer, container, container2) {
             </header>
             <div class="cr-gpa-body">
                 <section class="cr-gpa-pane cr-gpa-pane-courses">
-                    <div class="cr-gpa-pane-head">${getMsg("gpa_courses", "Courses")}</div>
+                    <div class="cr-gpa-pane-head cr-gpa-pane-head-row">
+                        <span>${getMsg("gpa_courses", "Courses")}</span>
+                        <span class="cr-gpa-detect-status" id="cr-gpa-detect-status" role="status" aria-live="polite"></span>
+                        <button type="button" class="cr-gpa-detect" id="cr-gpa-detect"
+                                title="${getMsg("gpa_autodetect_hint", "Fill in AP/IB and Honors from the course names. Courses set to \u201cDo not count\u201d are left alone.")}">
+                            <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v3"/><path d="M12 18v3"/><path d="M3 12h3"/><path d="M18 12h3"/><path d="m5.6 5.6 2.1 2.1"/><path d="m16.3 16.3 2.1 2.1"/><path d="m18.4 5.6-2.1 2.1"/><path d="m7.7 16.3-2.1 2.1"/></svg>
+                            <span>${getMsg("gpa_autodetect", "Auto-detect types")}</span>
+                        </button>
+                    </div>
                     <div class="cr-gpa-colhead" aria-hidden="true"><span></span><span>${getMsg("gpa_col_course", "Course")}</span><span>${getMsg("gpa_col_grade", "Grade")}</span><span>${getMsg("gpa_col_credits", "Credits")}</span><span>${getMsg("gpa_col_course_type", "Course type")}</span><span class="cr-gpa-colhead-custom">${getMsg("gpa_save_custom", "Save custom grade")}</span><span></span></div>
                     <div class="cr-gpa-courses-host"></div>
                 </section>
@@ -9553,6 +10091,31 @@ function openGpaModal(dashboardContainer, container, container2) {
         writeGpaScale(gpaEditorCourseId, JSON.parse(JSON.stringify(GPA_BY_LETTER_PRESET)), () => renderGpaBoundsEditor(boundsHost, gpaEditorCourseId));
     });
     ensureGpaRowScaleButtons();
+
+    // Manual detection pass: re-runs the classification on purpose, so it may change a
+    // course the automatic pass had already filled, but never an excluded ("Do not count")
+    // one. The result is reported inline for a few seconds.
+    const detectBtn = modal.querySelector("#cr-gpa-detect");
+    if (detectBtn) detectBtn.addEventListener("click", async () => {
+        const status = modal.querySelector("#cr-gpa-detect-status");
+        detectBtn.disabled = true;
+        if (status) status.textContent = "";
+        try {
+            const result = await applyGpaCourseTypes(await getGrades(), { overwrite: true });
+            if (status) {
+                status.textContent = result.count
+                    ? replaceCountPlaceholder(getMsg("gpa_autodetect_updated", "{{COUNT}} updated"), result.count)
+                    : result.detected
+                        ? getMsg("gpa_autodetect_uptodate", "Already up to date")
+                        : getMsg("gpa_autodetect_none", "No AP, IB or Honors courses found");
+                setTimeout(() => { if (status.isConnected) status.textContent = ""; }, 5000);
+            }
+        } catch (e) {
+            logError(e);
+        } finally {
+            detectBtn.disabled = false;
+        }
+    });
 
     const close = () => closeGpaModal(dashboardContainer, container, container2);
     modal.__crKeyHandler = (e) => { if (e.key === "Escape") close(); };
@@ -9635,9 +10198,16 @@ function setupGPACalc() {
 
         // getGrades() hands back the cached response while it is fresh and refetches once a
         // navigation marked it stale, so the GPA column never sits on a page-load snapshot.
-        getGrades()?.then(result => {
+        getGrades()?.then(async result => {
             const location = container.querySelector(".canvasrefined-gpa-courses");
             if (!location || !container.isConnected) return;
+            // First render with grades in hand: fill in course types once (latched, so this
+            // is a no-op on every later load). Before the rows are built, so the dropdowns
+            // come up already showing the detected type.
+            try { await maybeApplyGpaCourseTypes(result); } catch (e) { logError(e); }
+            // The dashboard can re-render during that storage round trip; a detached
+            // container must not get rows (and a "populated" marker) it will never show.
+            if (!container.isConnected || !location.isConnected) return;
             if (container.dataset.canvasrefinedGpaPopulated !== "true") {
                 location.textContent = "";
                 const cumulative = createGPACalcCourse(location, { "id": "cumulative", "enrollments": [{ "has_grading_periods": true, "current_period_computed_current_score": 0 }] });

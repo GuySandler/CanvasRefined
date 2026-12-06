@@ -1997,6 +1997,21 @@
     "todo_show_scores": {
         "message": "Show assignment scores"
     },
+    "todo_subtasks": {
+        "message": "Subtasks"
+    },
+    "todo_subtasks_add": {
+        "message": "Add subtasks"
+    },
+    "todo_subtasks_delete": {
+        "message": "Delete subtask"
+    },
+    "todo_subtasks_placeholder": {
+        "message": "Add a subtask"
+    },
+    "todo_subtasks_toggle": {
+        "message": "Subtasks"
+    },
     "todo_to_grade": {
         "message": "{{COUNT}} to grade"
     },
@@ -2351,6 +2366,22 @@
     "gpa_advanced_hint": {
         "message": "Custom grades, per-course scales and grades left out of the GPA."
     },
+    "gpa_autodetect": {
+        "message": "Auto-detect types"
+    },
+    "gpa_autodetect_hint": {
+        "message": "Fill in AP/IB and Honors from the course names. Courses set to “Do not count” are left alone."
+    },
+    "gpa_autodetect_none": {
+        "message": "No AP, IB or Honors courses found"
+    },
+    "gpa_autodetect_uptodate": {
+        "message": "Already up to date"
+    },
+    "gpa_autodetect_updated": {
+        "message": "{{COUNT}} updated"
+    },
+
     "gpa_ignore_note": {
         "message": "Leave a row's GPA points empty for grades that should show a letter but stay out of the maths (NR, P, W, CR)."
     },
