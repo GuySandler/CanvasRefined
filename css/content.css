@@ -903,9 +903,10 @@ input.cr-gpa-input[type="text"]:focus-visible {outline:none !important;box-shado
 }
 
 /* ---------- Overlay chrome: NASA info + admire background ---------- */
-/* Fixed so it is always reachable, but right/bottom are set from the #content box, so the
-   buttons sit in the content area instead of over the right sidebar. */
-#canvasrefined-overlay-host {position:fixed;right:24px;bottom:24px;z-index:9999;display:flex;align-items:flex-end;gap:10px;}
+/* The info box + admire button: pinned to the bottom of the screen so they stay put however
+   tall the page is, and kept clear of the right-hand column (Better Todo) by the script,
+   which sets right from the content column's edge. */
+#canvasrefined-overlay-host {position:fixed;right:var(--cr-overlay-corner,12px);bottom:var(--cr-overlay-corner,12px);z-index:9999;display:flex;align-items:flex-end;gap:10px;}
 #canvasrefined-admire-btn {display:flex;align-items:center;justify-content:center;width:36px;height:36px;border-radius:50%;background:rgba(30,30,30,0.85);border:1px solid rgba(255,255,255,0.15);cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,0.4);transition:transform .15s ease,background .15s ease,border-color .15s ease;}
 #canvasrefined-admire-btn:hover {transform:scale(1.06);background:rgba(50,50,50,0.9);}
 #canvasrefined-admire-btn:active {transform:scale(.96);}

@@ -679,52 +679,45 @@ function isDashboardPage() {
     return !!document.querySelector("#DashboardCard_Container");
 }
 
-// Both overlay buttons live in one fixed host appended to <body>: outside the Canvas
-// layout so "admire background" can fade the whole UI out while they (and the NASA info
-// panel) stay visible, but positioned at the bottom-right corner *of the #content area*
-// (never over the right sidebar) and kept in sync as that area resizes or scrolls.
-const OVERLAY_HOST_INSET = 24;
-// While admiring the background the page is faded out, so there is no content column left
-// to hug: the info box and the "show Canvas again" button move to the absolute bottom-right
-// corner of the screen (0 = flush with the corner).
-const ADMIRE_HOST_INSET = 12;
+// Both overlay buttons live in one fixed host: pinned to the bottom of the screen, but
+// horizontally it stops short of the right-hand column, because that is where Better Todo
+// lives and the buttons must never sit on top of it. The screen's own corner is used when
+// there is no content column, and in admire mode (where that column is faded out anyway).
+const OVERLAY_HOST_CORNER = 12;
 
-// Admire-mode state, declared here because overlayHostOffsets() below reads it.
+// Admire-mode state.
 let admireOverlayEl = null;
 let admireActive = false;
 let admireHiddenEls = [];
 
-// Where the host should sit: inside the content box, clamped to the viewport so it can
-// never be scrolled out of sight.
-function overlayHostOffsets() {
-    // Admire mode: the whole UI is hidden, so pin the remaining controls to the screen's
-    // bottom-right corner instead of the (invisible) content column's corner, which can sit
-    // halfway up a short dashboard.
-    if (admireActive) return { right: ADMIRE_HOST_INSET, bottom: ADMIRE_HOST_INSET };
-    const content = getContentMainEl();
-    const rect = content && content.getBoundingClientRect ? content.getBoundingClientRect() : null;
-    if (!rect || rect.width === 0) {
-        // No content column (or it is hidden): plain viewport corner.
-        return { right: OVERLAY_HOST_INSET, bottom: OVERLAY_HOST_INSET };
-    }
-    // clientWidth/Height (not innerWidth) exclude the scrollbar, matching the coordinate
-    // space fixed elements are positioned in.
-    const viewportW = document.documentElement.clientWidth || window.innerWidth;
-    const viewportH = document.documentElement.clientHeight || window.innerHeight;
-    const right = viewportW - rect.right + OVERLAY_HOST_INSET;
-    const bottom = viewportH - rect.bottom + OVERLAY_HOST_INSET;
-    return {
-        right: Math.max(OVERLAY_HOST_INSET, Math.round(right)),
-        bottom: Math.max(OVERLAY_HOST_INSET, Math.round(bottom)),
+// How far from the viewport's right edge the host sits: the content column's right edge,
+// or the right-hand column's left edge when that comes first (some Canvas pages put the
+// sidebar inside #content). Either way the buttons stop short of Better Todo.
+function overlayHostRight() {
+    if (admireActive) return OVERLAY_HOST_CORNER;
+    const viewportW = document.documentElement.clientWidth || window.innerWidth || 0;
+    if (!viewportW) return OVERLAY_HOST_CORNER;
+    const edgeOf = (el) => {
+        const rect = el && el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+        return rect && rect.width > 0 ? rect : null;
     };
+    const content = edgeOf(getContentMainEl());
+    let limit = content ? content.right : null;
+    const sidebar = edgeOf(document.getElementById("right-side-wrapper"));
+    // Only a sidebar in the right half of the screen can be the thing to avoid; in a
+    // stacked/mobile layout it sits under the content and must be ignored.
+    if (sidebar && sidebar.left > viewportW * 0.5 && (limit == null || sidebar.left < limit)) {
+        limit = sidebar.left;
+    }
+    if (limit == null || limit > viewportW) limit = viewportW;
+    const gap = viewportW - limit;
+    return Math.max(OVERLAY_HOST_CORNER, Math.round(gap) + OVERLAY_HOST_CORNER);
 }
 
 function positionOverlayHost() {
     const host = document.getElementById("canvasrefined-overlay-host");
     if (!host) return;
-    const offsets = overlayHostOffsets();
-    host.style.right = offsets.right + "px";
-    host.style.bottom = offsets.bottom + "px";
+    host.style.right = overlayHostRight() + "px";
 }
 
 let overlayHostPositionFrame = null;
@@ -737,64 +730,41 @@ function scheduleOverlayHostPosition() {
     });
 }
 
-// Viewport listeners are bound once, however often the host is rebuilt.
+// Bound once: the horizontal anchor depends on the layout, not on scrolling.
 let overlayHostListenersBound = false;
 function bindOverlayHostListeners() {
     if (overlayHostListenersBound) return;
     overlayHostListenersBound = true;
     window.addEventListener("resize", scheduleOverlayHostPosition, { passive: true });
-    // Capture: Canvas scrolls inner containers, not only the page.
-    window.addEventListener("scroll", scheduleOverlayHostPosition, { passive: true, capture: true });
-    // Late loads (images, fonts, bfcache restores) move the content's bottom edge too.
+    // Late loads (images, fonts, bfcache restores) can move the content's right edge too.
     window.addEventListener("load", scheduleOverlayHostPosition, { passive: true });
     window.addEventListener("pageshow", scheduleOverlayHostPosition, { passive: true });
-    document.addEventListener("DOMContentLoaded", scheduleOverlayHostPosition, { passive: true });
 }
 
-// Re-position whenever the content column changes size (sidebar toggles, widgets, SPA
-// navigation). Re-observes when Canvas swaps the content element out.
-let overlayHostResizeObserver = null;
+// The content column changes width when the sidebar toggles or Canvas re-lays out.
+let overlayHostObserver = null;
 let overlayHostObservedEl = null;
-// Canvas builds the dashboard in stages (skeletons -> cards -> widgets), and the tallest
-// child can appear without the column's own box changing. Without this the first
-// measurement stuck, leaving the button too high until something forced a re-measure
-// (e.g. scrolling).
-let overlayHostMutationObserver = null;
-let overlayHostMutatedEl = null;
 function watchOverlayHostLayout() {
     const content = getContentMainEl();
-    if (!content) return;
-    if (typeof ResizeObserver === "function" && overlayHostObservedEl !== content) {
-        if (overlayHostResizeObserver) {
-            try { overlayHostResizeObserver.disconnect(); } catch (e) { /* ignore */ }
-        }
-        overlayHostResizeObserver = new ResizeObserver(() => scheduleOverlayHostPosition());
-        try {
-            overlayHostResizeObserver.observe(content);
-            overlayHostObservedEl = content;
-        } catch (e) { /* not observable */ }
+    if (!content || typeof ResizeObserver !== "function") return;
+    if (overlayHostObservedEl === content) return;
+    if (overlayHostObserver) {
+        try { overlayHostObserver.disconnect(); } catch (e) { /* ignore */ }
     }
-    if (typeof MutationObserver === "function" && overlayHostMutatedEl !== content) {
-        if (overlayHostMutationObserver) {
-            try { overlayHostMutationObserver.disconnect(); } catch (e) { /* ignore */ }
-        }
-        // rAF-throttled, so a busy dashboard still costs one measurement per frame.
-        overlayHostMutationObserver = new MutationObserver(() => scheduleOverlayHostPosition());
-        try {
-            overlayHostMutationObserver.observe(content, { childList: true, subtree: true });
-            overlayHostMutatedEl = content;
-        } catch (e) { /* not observable */ }
-    }
+    overlayHostObserver = new ResizeObserver(() => scheduleOverlayHostPosition());
+    try {
+        overlayHostObserver.observe(content);
+        overlayHostObservedEl = content;
+    } catch (e) { /* not observable */ }
 }
 
-// The first frames can still be a skeleton: re-measure a few times after mount.
-const OVERLAY_HOST_REMEASURE_DELAYS = [80, 300, 900, 2000, 4000];
+// Canvas builds the dashboard in stages, so re-measure a few times after mounting.
+const OVERLAY_HOST_REMEASURE_DELAYS = [80, 300, 900, 2000];
 function remeasureOverlayHostAfterMount() {
-    scheduleOverlayHostPosition();
+    positionOverlayHost();
     OVERLAY_HOST_REMEASURE_DELAYS.forEach(ms => {
         setTimeout(() => {
-            scheduleOverlayHostPosition();
-            // Canvas may have replaced the content element in the meantime.
+            positionOverlayHost();
             watchOverlayHostLayout();
         }, ms);
     });
@@ -802,18 +772,19 @@ function remeasureOverlayHostAfterMount() {
 
 function crOverlayHost() {
     let host = document.getElementById("canvasrefined-overlay-host");
-    if (host) return host;
-    // At document_start the <body> may not exist yet.
-    const attachTo = document.body || document.documentElement;
-    if (!attachTo) return null;
-    host = document.createElement("div");
-    host.id = "canvasrefined-overlay-host";
-    host.style.cssText = `right:${OVERLAY_HOST_INSET}px;bottom:${OVERLAY_HOST_INSET}px;`;
-    attachTo.appendChild(host);
+    if (!host) {
+        // At document_start the <body> may not exist yet.
+        const attachTo = document.body || document.documentElement;
+        if (!attachTo) return null;
+        host = document.createElement("div");
+        host.id = "canvasrefined-overlay-host";
+        host.style.setProperty("--cr-overlay-corner", OVERLAY_HOST_CORNER + "px");
+        attachTo.appendChild(host);
+        bindOverlayHostListeners();
+        watchOverlayHostLayout();
+        remeasureOverlayHostAfterMount();
+    }
     positionOverlayHost();
-    watchOverlayHostLayout();
-    bindOverlayHostListeners();
-    remeasureOverlayHostAfterMount();
     return host;
 }
 
@@ -900,7 +871,6 @@ function createNasaInfoOverlay() {
     icon.addEventListener("click", togglePanel);
 
     host.insertBefore(nasaInfoOverlayEl, admireOverlayEl || null);
-    scheduleOverlayHostPosition();
 }
 
 function pruneOverlayHost() {
@@ -998,7 +968,6 @@ function createAdmireOverlay() {
         }
     });
     host.appendChild(admireOverlayEl);
-    scheduleOverlayHostPosition();
 }
 
 function removeAdmireOverlay() {
@@ -1015,6 +984,13 @@ function removeAdmireOverlay() {
 // hasActiveBackground mirrors applyCustomBackground's last result.
 let hasActiveBackground = false;
 function syncOverlayButtons() {
+    // A host removed from the page (extension reload, hostile CSS) leaves these pointing at
+    // detached nodes; drop them so the buttons can be built again.
+    if (nasaInfoOverlayEl && !nasaInfoOverlayEl.isConnected) nasaInfoOverlayEl = null;
+    if (admireOverlayEl && !admireOverlayEl.isConnected) {
+        setAdmireMode(false);
+        admireOverlayEl = null;
+    }
     if (!isDashboardPage()) {
         removeNasaInfoOverlay();
         removeAdmireOverlay();
@@ -1024,6 +1000,8 @@ function syncOverlayButtons() {
     else removeNasaInfoOverlay();
     if (hasActiveBackground) createAdmireOverlay();
     else removeAdmireOverlay();
+    // New page, new layout: re-anchor the buttons clear of the right-hand column.
+    scheduleOverlayHostPosition();
 }
 
 function getSidebarStateMode(mode = getSidebarLayoutMode()) {
