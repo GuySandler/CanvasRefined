@@ -173,6 +173,12 @@
     "canvas_refined_themes": {
         "message": "Canvas Refined themes"
     },
+    "canvas_mail": {
+        "message": "Canvas Mail Refined"
+    },
+    "canvas_mail_inspired": {
+        "message": "A reimagined and more intuitive mail UI inspired by Microsoft Outlook"
+    },
     "card_assignments": {
         "message": "Card Assignments"
     },
@@ -598,6 +604,9 @@
     },
     "extra_spacing": {
         "message": "Extra Card Spacing"
+    },
+    "experiments": {
+        "message": "Experiments"
     },
     "fake_grade_high": {
         "message": "High"
@@ -2396,5 +2405,359 @@
     },
     "gpa_scope_own": {
         "message": "{{COURSE}} - has its own scale"
+    },
+    "mail_action_failed": {
+        "message": "That didn't work. Try again."
+    },
+    "mail_add_another": {
+        "message": "Add another person or group"
+    },
+    "mail_archive": {
+        "message": "Archive"
+    },
+    "mail_archived": {
+        "message": "Conversation archived"
+    },
+    "mail_attachment": {
+        "message": "Attachment"
+    },
+    "mail_auth_error": {
+        "message": "Canvas refused the request. Reload the page and sign in again if this keeps happening."
+    },
+    "mail_back": {
+        "message": "Back"
+    },
+    "mail_back_to_canvas": {
+        "message": "Back to Canvas"
+    },
+    "mail_beta": {
+        "message": "Beta"
+    },
+    "mail_cancel": {
+        "message": "Cancel"
+    },
+    "mail_clear_filter": {
+        "message": "Clear filter"
+    },
+    "mail_close": {
+        "message": "Close"
+    },
+    "mail_compose": {
+        "message": "Compose"
+    },
+    "mail_contexts": {
+        "message": "Courses & groups"
+    },
+    "mail_conversations": {
+        "message": "Conversations"
+    },
+    "mail_course": {
+        "message": "Course"
+    },
+    "mail_day_ago": {
+        "message": "{{N}}d ago"
+    },
+    "mail_delete": {
+        "message": "Delete"
+    },
+    "mail_delete_confirm": {
+        "message": "Delete?"
+    },
+    "mail_delete_yes": {
+        "message": "Delete"
+    },
+    "mail_deleted": {
+        "message": "Conversation deleted"
+    },
+    "mail_discard": {
+        "message": "Discard"
+    },
+    "mail_discard_draft": {
+        "message": "Discard this draft?"
+    },
+    "mail_empty_folder": {
+        "message": "Nothing here"
+    },
+    "mail_empty_folder_hint": {
+        "message": "New messages will show up here."
+    },
+    "mail_folder_archived": {
+        "message": "Archived"
+    },
+    "mail_folder_inbox": {
+        "message": "Inbox"
+    },
+    "mail_folder_sent": {
+        "message": "Sent"
+    },
+    "mail_folder_starred": {
+        "message": "Starred"
+    },
+    "mail_folder_unread": {
+        "message": "Unread"
+    },
+    "mail_folders": {
+        "message": "Folders"
+    },
+    "mail_forwarded": {
+        "message": "Forwarded message"
+    },
+    "mail_group": {
+        "message": "Group"
+    },
+    "mail_has_attachments": {
+        "message": "Has attachments"
+    },
+    "mail_hour_ago": {
+        "message": "{{N}}h ago"
+    },
+    "mail_just_now": {
+        "message": "just now"
+    },
+    "mail_keep_editing": {
+        "message": "Keep editing"
+    },
+    "mail_load_failed": {
+        "message": "Couldn't load your mail"
+    },
+    "mail_loading": {
+        "message": "Loading"
+    },
+    "mail_mark_read": {
+        "message": "Mark as read"
+    },
+    "mail_mark_unread": {
+        "message": "Mark as unread"
+    },
+    "mail_marked_unread": {
+        "message": "Marked as unread"
+    },
+    "mail_media": {
+        "message": "Media comment"
+    },
+    "mail_message": {
+        "message": "Message"
+    },
+    "mail_message_placeholder": {
+        "message": "Write your message…"
+    },
+    "mail_messages_count": {
+        "message": "{{N}} messages"
+    },
+    "mail_min_ago": {
+        "message": "{{N}}m ago"
+    },
+    "mail_need_body": {
+        "message": "Write a message before sending."
+    },
+    "mail_need_recipient": {
+        "message": "Add at least one recipient."
+    },
+    "mail_new_message": {
+        "message": "New message"
+    },
+    "mail_no_people": {
+        "message": "No matching people or courses"
+    },
+    "mail_no_results": {
+        "message": "No mail matches your search"
+    },
+    "mail_no_results_hint": {
+        "message": "Try a different word, or clear the search box."
+    },
+    "mail_no_subject": {
+        "message": "(no subject)"
+    },
+    "mail_open_failed": {
+        "message": "Couldn't open this conversation"
+    },
+    "mail_person": {
+        "message": "Person"
+    },
+    "mail_pick_conversation": {
+        "message": "Select a conversation"
+    },
+    "mail_pick_hint": {
+        "message": "Pick a message on the left, or compose a new one."
+    },
+    "mail_reading_pane": {
+        "message": "Reading pane"
+    },
+    "mail_recipient_hint": {
+        "message": "Start typing a name, course, or group"
+    },
+    "mail_recipient_search_failed": {
+        "message": "Couldn't search for recipients."
+    },
+    "mail_recipients_count": {
+        "message": "{{N}} people"
+    },
+    "mail_refresh": {
+        "message": "Refresh"
+    },
+    "mail_remove": {
+        "message": "Remove"
+    },
+    "mail_reply_placeholder": {
+        "message": "Write a reply…"
+    },
+    "mail_reply_sent": {
+        "message": "Reply sent"
+    },
+    "mail_replying_to": {
+        "message": "Reply to {{NAMES}}"
+    },
+    "mail_request_failed": {
+        "message": "Canvas rejected the request ({{STATUS}})."
+    },
+    "mail_retry": {
+        "message": "Try again"
+    },
+    "mail_search": {
+        "message": "Search mail"
+    },
+    "mail_searching": {
+        "message": "Searching…"
+    },
+    "mail_send": {
+        "message": "Send"
+    },
+    "mail_send_hint": {
+        "message": "Ctrl/Cmd + Enter to send"
+    },
+    "mail_sending": {
+        "message": "Sending…"
+    },
+    "mail_sent": {
+        "message": "Message sent"
+    },
+    "mail_shared_course_count": {
+        "message": "In {{N}} shared course(s)"
+    },
+    "mail_someone": {
+        "message": "Someone"
+    },
+    "mail_star": {
+        "message": "Star"
+    },
+    "mail_subject": {
+        "message": "Subject"
+    },
+    "mail_subject_placeholder": {
+        "message": "Subject"
+    },
+    "mail_to": {
+        "message": "To"
+    },
+    "mail_to_placeholder": {
+        "message": "Name, course, or group"
+    },
+    "mail_unarchive": {
+        "message": "Move to inbox"
+    },
+    "mail_you": {
+        "message": "You"
+    },
+    "mail_active_only": {
+        "message": "Active"
+    },
+    "mail_active_only_tooltip": {
+        "message": "Only show courses and groups with an active enrollment"
+    },
+    "mail_no_active_contexts": {
+        "message": "No active courses or groups here"
+    },
+    "mail_no_course": {
+        "message": "No course / direct message"
+    },
+    "mail_courses": {
+        "message": "Courses"
+    },
+    "mail_groups": {
+        "message": "Groups"
+    },
+    "mail_loading_courses": {
+        "message": "Loading courses…"
+    },
+    "mail_course_or_group": {
+        "message": "Course or group"
+    },
+    "mail_to_placeholder_context": {
+        "message": "Search people in this course or group"
+    },
+    "mail_add_recipient_placeholder": {
+        "message": "Add another recipient"
+    },
+    "mail_attachments": {
+        "message": "Attachments"
+    },
+    "mail_attach_files": {
+        "message": "Attach files"
+    },
+    "mail_uploading": {
+        "message": "Uploading…"
+    },
+    "mail_upload_failed": {
+        "message": "Upload failed"
+    },
+    "mail_wait_uploads": {
+        "message": "Wait for the attachments to finish uploading."
+    },
+    "mail_fix_upload": {
+        "message": "Remove the failed attachment or try uploading it again."
+    },
+    "mail_send_individual": {
+        "message": "Send an individual message to each recipient"
+    },
+    "canvas_mail_course_colors": {
+        "message": "Course colors"
+    },
+    "canvas_mail_course_colors_desc": {
+        "message": "Turn off to keep course indicators monochrome."
+    },
+    "mail_direct_message": {
+        "message": "Direct message"
+    },
+    "mail_shared_class_count": {
+        "message": "1 shared class"
+    },
+    "mail_shared_classes_count": {
+        "message": "{{N}} shared classes"
+    },
+    "mail_add_people": {
+        "message": "Add people"
+    },
+    "mail_reply": {
+        "message": "Reply"
+    },
+    "clear_mail_cache": {
+        "message": "Clear Canvas Mail Refined cache"
+    },
+    "clear_mail_cache_desc": {
+        "message": "Remove cached Canvas Mail Refined conversations, threads and course metadata."
+    },
+    "clear_mail_cache_done": {
+        "message": "Canvas Mail Refined cache cleared."
+    },
+    "clear_mail_cache_failed": {
+        "message": "Could not clear the cache."
+    },
+    "mail_last_refresh": {
+        "message": "Last refreshed {{TIME}} ago"
+    },
+    "mail_cache_cleared": {
+        "message": "Canvas Mail Refined cache cleared"
+    },
+    "mail_show_quoted": {
+        "message": "Show quoted text"
+    },
+    "mail_hide_quoted": {
+        "message": "Hide quoted text"
+    },
+    "mail_forward": {
+        "message": "Forward"
+    },
+    "mail_forward_message": {
+        "message": "Forward message"
     }
 }

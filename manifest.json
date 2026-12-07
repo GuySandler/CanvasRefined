@@ -25,7 +25,7 @@
   "content_scripts": [
     {
       "matches": ["https://*/*"],
-      "js": ["js/gpa-core.js", "css/darkmodecss.js", "js/backgrounds.js", "js/markdown.js", "js/content.js"],
+      "js": ["js/gpa-core.js", "css/darkmodecss.js", "js/backgrounds.js", "js/markdown.js", "js/content.js", "js/canvas-mail.js"],
       "run_at": "document_start"
     }
   ],

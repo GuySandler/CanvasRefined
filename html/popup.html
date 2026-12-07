@@ -76,6 +76,10 @@
                     <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11H12a1 1 0 0 0-1 1v10a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V12a1 1 0 0 0-1-1z"></path><path d="M12 2H3a1 1 0 0 0-1 1v9"></path><path d="M17 7H7v10"></path></svg>
                     <span data-i18n="animations">Animations</span>
                 </button>
+                <button id="experiments-btn" class="big-button tab-btn">
+                    <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none"><path d="M10 4V10L5.20285 16.8531C4.27496 18.1786 5.22327 20 6.84131 20H17.1587C18.7767 20 19.725 18.1786 18.7972 16.8531L14 10V4M10 4H14M10 4H8M14 4H16" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></path></svg>
+                    <span data-i18n="experiments">Experiments</span>
+                </button>
                 <button id="report-issue-btn" class="big-button tab-btn">
                     <svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" fill="none" stroke-linecap="round" stroke-linejoin="round"><path stroke="none" d="M0 0h24v24H0z" fill="none"></path><path d="M12 9v4"></path><path d="M10.363 3.591l-8.106 13.534a1.914 1.914 0 0 0 1.636 2.871h16.214a1.914 1.914 0 0 0 1.636 -2.87l-8.106 -13.536a1.914 1.914 0 0 0 -3.274 0z"></path><path d="M12 16h.01"></path></svg>
                     <span data-i18n="report_issue">Report issue</span>
@@ -1519,6 +1523,30 @@
         </div>
     </div>
 
+    <div class="experiments-container tab" style="display:none">
+        <div class="tab-header">
+            <div>
+                <h2 style="margin-top: 0" data-i18n="experiments">Experiments</h2>
+            </div>
+            <button class="big-button back-btn" data-i18n="back">Back</button>
+        </div>
+        <div class="option-container">
+            <div class="option" id="canvas_mail">
+                <input type="radio" id="off" name="canvas_mail">
+                <input type="radio" id="on" name="canvas_mail">
+                <div class="slider">
+                    <div class="sliderknob"></div>
+                    <div class="sliderbg"></div>
+                </div><span class="option-name" data-i18n="canvas_mail">Canvas Mail Refined</span>
+            </div>
+            <label class="sub-option" style="margin-top:10px;display:flex;align-items:center;gap:7px;cursor:pointer;">
+                <input type="checkbox" id="canvas_mail_course_colors" name="canvas_mail_course_colors">
+                <span class="sub-text" data-i18n="canvas_mail_course_colors">Course colors</span>
+            </label>
+            <p style="margin:10px 0 0;color:#a7a7a7;font-size:13px;" data-i18n="canvas_mail_inspired">A reimagined and more intuitive mail UI inspired by Microsoft Outlook</p>
+        </div>
+    </div>
+
     <div class="custom-font-container tab" style="display:none">
         <!-- TODO: make this a dropdown -->
         <div class="tab-header">
@@ -1871,6 +1899,11 @@
                     <dt data-i18n="storage_other_label">Other local data:</dt><dd id="storage-usage-local">…</dd>
                     <dt data-i18n="storage_quota_label">Local quota:</dt><dd id="storage-usage-quota">…</dd>
                 </dl>
+                <div class="cr-row">
+                    <span data-i18n="clear_mail_cache_desc">Remove cached Canvas Mail Refined conversations, threads and course metadata.</span>
+                    <button class="cr-btn" id="clear-mail-cache-btn" data-i18n="clear_mail_cache">Clear Canvas Mail Refined cache</button>
+                </div>
+                <p class="cr-hint" id="clear-mail-cache-status"></p>
                 <div class="cr-row">
                     <span data-i18n="storage_dump_desc">This will retrieve all the settings saved by the extension.</span>
                     <button class="cr-btn" id="rk_btn" data-i18n="go">Go</button>

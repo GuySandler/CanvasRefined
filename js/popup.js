@@ -1,4 +1,4 @@
-const syncedSwitches = ['remind', 'tab_icons', 'dark_mode', 'remlogo', 'full_width', 'auto_dark', 'assignments_due', 'gpa_calc', 'gradient_cards', 'disable_color_overlay', 'dashboard_grades', 'dashboard_notes', 'focus_timer', 'breathing', 'daily_quotes', 'quick_links', 'heatmap', 'better_todo', 'todo_celebrations_enabled', 'better_sidebar', 'condensed_cards', 'hide_new_canvas', 'hide_sequence_footer', 'center_cards', 'quiz_safe_mode', 'global_search', 'notes_suppressor', 'open_in_new_tabs', 'grade_analytics', 'hide_personal_details', 'hide_sidebar', 'cr_anim_entrance', 'cr_anim_card_hover', 'cr_anim_list_hover', 'cr_anim_control_lift', 'cr_anim_rainbow_buttons', 'cr_anim_card_zoom', 'cr_anim_sidebar_icon', 'cr_anim_press', 'cr_anim_heatmap_in', 'cr_anim_popup_in', 'cr_anim_stagger'];
+const syncedSwitches = ['remind', 'tab_icons', 'dark_mode', 'remlogo', 'full_width', 'auto_dark', 'assignments_due', 'gpa_calc', 'gradient_cards', 'disable_color_overlay', 'dashboard_grades', 'dashboard_notes', 'focus_timer', 'breathing', 'daily_quotes', 'quick_links', 'heatmap', 'better_todo', 'todo_celebrations_enabled', 'better_sidebar', 'condensed_cards', 'hide_new_canvas', 'hide_sequence_footer', 'center_cards', 'quiz_safe_mode', 'global_search', 'notes_suppressor', 'open_in_new_tabs', 'grade_analytics', 'hide_personal_details', 'hide_sidebar', 'cr_anim_entrance', 'cr_anim_card_hover', 'cr_anim_list_hover', 'cr_anim_control_lift', 'cr_anim_rainbow_buttons', 'cr_anim_card_zoom', 'cr_anim_sidebar_icon', 'cr_anim_press', 'cr_anim_heatmap_in', 'cr_anim_popup_in', 'cr_anim_stagger', 'canvas_mail'];
 const syncedSubOptions = [
 	"grade_analytics_zones",
 	"hide_course_images",
@@ -331,6 +331,10 @@ const defaultOptions = {
         "quick_links_font_size": 12,
         // Quick Links tile icon box size in px.
         "quick_links_icon_size": 36,
+        // Opt-in experiment surfaced in the Experiments tab; off until turned on.
+        "canvas_mail": false,
+        // Use each course's Canvas colour in Canvas Mail; off = monotone.
+        "canvas_mail_course_colors": true,
         "better_todo": true,
         "todo_streaks": true,
         // Per-row subtask checklists in the Better Todo list (on by default).
@@ -2217,6 +2221,7 @@ async function setup() {
 			"card_grid_center_rows",
 			"card_grid_flex",
 			"grade_analytics_zones",
+			"canvas_mail_course_colors",
 		],
 		tabs: {
 			"advanced-settings": {
@@ -2245,6 +2250,7 @@ async function setup() {
 				tab: ".report-issue-container",
 			},
 			"animations-btn": { setup: null, tab: ".animations-container" },
+			"experiments-btn": { setup: null, tab: ".experiments-container" },
 			"updates-btn": { setup: null, tab: ".updates-container" },
 		},
 		special: [
@@ -2623,6 +2629,24 @@ async function setup() {
             chrome.storage.sync.set({ "dark_mode_fix": sync["dark_mode_fix"] }).then(() => displayDarkModeFixUrls());
         })
     });
+
+    const clearMailCacheBtn = document.querySelector("#clear-mail-cache-btn");
+    if (clearMailCacheBtn) {
+        clearMailCacheBtn.addEventListener("click", async () => {
+            const status = document.querySelector("#clear-mail-cache-status");
+            const say = (msg) => { if (status) status.textContent = msg; };
+            try {
+                const stored = await chrome.storage.local.get(null);
+                const keys = Object.keys(stored || {}).filter((key) => key.startsWith("canvas_mail_cache_v1_"));
+                if (keys.length) await chrome.storage.local.remove(keys);
+                await sendFromPopup("clearCanvasMailCache");
+                updateStorageUsage();
+                say(getMsg("clear_mail_cache_done") || "Canvas Mail Refined cache cleared.");
+            } catch (e) {
+                say(getMsg("clear_mail_cache_failed") || "Could not clear the cache.");
+            }
+        });
+    }
 
     document.querySelector("#rk_btn").addEventListener("click", () => {
         chrome.storage.local.get(null, local => {

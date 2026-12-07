@@ -3001,6 +3001,10 @@ function recieveMessage(request, sender, sendResponse) {
         case ("previewCelebration"): if (quizSafeModeActive()) { sendResponse(false); break; } sendResponse(runCelebrationPreview()); break;
         case ("fixdm"): sendResponse(quizSafeModeActive() ? { "path": "canvasrefined-none", "time": "" } : runDarkModeFixer(true)); break;
 		case ("updateBackground"): applyCustomBackground(); sendResponse(true); break;
+        case ("clearCanvasMailCache"):
+            try { if (typeof window.__crCanvasMailClearCache === "function") window.__crCanvasMailClearCache(); } catch (e) { /* Canvas Mail not mounted */ }
+            sendResponse(true);
+            break;
         case ("clearPlannerCache"):
             // Clear planner cache: refetch and re-render every consumer in this tab.
             (async () => {

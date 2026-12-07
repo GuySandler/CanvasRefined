@@ -1,0 +1,3089 @@
+/*
+Canvas Mail Refined — the "Experiments" inbox replacement.
+
+Mounted only on /conversations and only when the `canvas_mail` switch is on. It
+draws a full-viewport three-pane mail client over Canvas and talks to the
+documented Conversations API, so Canvas' own React inbox never has to be
+re-styled or patched: whatever it renders underneath simply isn't visible.
+
+Everything lives in this IIFE: content scripts share one isolated world, and
+top-level names would collide with content.js' globals.
+*/
+(() => {
+    "use strict";
+
+    const ROOT_ID = "canvasrefined-mail-root";
+    const HTML_CLASS = "cr-mail-open";
+    const STORAGE_KEY = "canvas_mail";
+    const LIST_PER_PAGE = 50;
+    const LIST_MAX_PAGES = 4;
+    const SELF_TTL_MS = 60 * 60 * 1000;
+    const CACHE_PREFIX = "canvas_mail_cache_v1_";
+    const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+
+    const FOLDERS = [
+        { id: "inbox", label: "Inbox", icon: "inbox" },
+        { id: "unread", label: "Unread", icon: "dot" },
+        { id: "starred", label: "Starred", icon: "star" },
+        { id: "sent", label: "Sent", icon: "send" },
+        { id: "archived", label: "Archived", icon: "archive" },
+    ];
+
+    // API scopes. The inbox has no scope on purpose: the index default is every
+    // non-archived conversation, which is what an inbox should show.
+    const FOLDER_SCOPES = { inbox: null, unread: "unread", starred: "starred", sent: "sent", archived: "archived" };
+
+    const state = {
+        ready: false,
+        userId: null,
+        userIdAt: 0,
+        folder: "inbox",
+        list: [],
+        listLoading: false,
+        listError: "",
+        listLoaded: false,
+        listHasMore: false,
+        listMaxPages: LIST_MAX_PAGES,
+        listGen: 0,
+        search: "",
+        context: "",
+        unreadCount: null,
+        openId: null,
+        detail: null,
+        detailLoading: false,
+        detailError: "",
+        detailGen: 0,
+        confirmDelete: null,
+        replySending: false,
+        lastReply: "",
+        replyDrafts: {},
+        replyRecipients: [],
+        replyQuery: "",
+        replyResults: [],
+        replySearching: false,
+        readerConvId: null,
+        mobileReader: false,
+        railOpen: false,
+        activeContextsOnly: true,
+        activeContextCodes: null,
+        activeContextNames: null,
+        activeCourseList: [],
+        activeGroupList: [],
+        activeContextsLoading: false,
+        courseNameById: {},
+        courseDirectoryLoaded: false,
+        courseDirectoryLoading: false,
+        showCourseColors: true,
+        courseColors: {},
+        courseColorsLoaded: false,
+        lastRefreshAt: 0,
+        animEntrance: false,
+        animStagger: false,
+        animIn: false,
+        conversationFolderId: undefined,
+        savedTitle: null,
+        compose: null,
+    };
+
+    let root = null;
+    let enabled = false;
+    let mounted = false;
+    let unreadTimer = 0;
+    let refreshAgeTimer = 0;
+    let toastTimer = 0;
+    let entranceWaitTimer = 0;
+    let entranceWaitDeadline = 0;
+    let mailResizeObserver = null;
+    let watchedContent = null;
+    let surfaceTimer = 0;
+    let listSearchTimer = 0;
+    let recipientTimer = 0;
+    let replyRecipientTimer = 0;
+    let replyRecipientGen = 0;
+
+    // ---------------------------------------------------------------------
+    // Small helpers
+    // ---------------------------------------------------------------------
+    function t(key, fallback) {
+        try {
+            if (typeof getMsg === "function") {
+                const msg = getMsg(key, fallback);
+                if (msg) return msg;
+            }
+        } catch (_) { /* content.js not around yet */ }
+        try {
+            const msg = chrome.i18n.getMessage(key);
+            if (msg) return msg;
+        } catch (_) { /* extension context gone */ }
+        return fallback !== undefined ? fallback : "";
+    }
+
+    function esc(value) {
+        return String(value === null || value === undefined ? "" : value).replace(/[&<>"']/g, (ch) => (
+            { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]
+        ));
+    }
+
+    function isConversationsPath(pathname) {
+        return /^\/conversations(?:\/|$)/.test(pathname || location.pathname);
+    }
+
+    // The extension runs on every https site so it can follow users to custom
+    // Canvas domains. `/conversations` alone is not proof of Canvas: require
+    // the layout markers every Canvas page ships (the server-rendered shell,
+    // not the inbox app, so this holds even before Canvas' React bundle runs).
+    function looksLikeCanvasPage() {
+        if (document.getElementById("application")) return true;
+        if (document.getElementById("global_nav_conversations_link")) return true;
+        if (document.getElementById("global_nav_dashboard_link")) return true;
+        if (document.querySelector(".ic-app-header, .ic-app-nav-toggle-and-crumbs, #global_nav")) return true;
+        try {
+            if (typeof crExtensionActive !== "undefined" && crExtensionActive) return true;
+        } catch (_) { /* not a Canvas page */ }
+        return false;
+    }
+
+    function csrfToken() {
+        try {
+            return decodeURIComponent((document.cookie.match("(^|;) *_csrf_token=([^;]*)") || [])[2] || "");
+        } catch (_) {
+            return "";
+        }
+    }
+
+    function pageFetch(url, init) {
+        const opts = { credentials: "include", cache: "no-store", ...init };
+        try {
+            if (typeof content !== "undefined" && content && typeof content.fetch === "function") {
+                return content.fetch(url, opts);
+            }
+        } catch (_) { /* Chrome has no `content` global */ }
+        return fetch(url, opts);
+    }
+
+    async function errorMessage(response) {
+        let text = "";
+        try {
+            const data = await response.clone().json();
+            if (data && Array.isArray(data.errors) && data.errors.length) {
+                text = data.errors.map((error) => (
+                    typeof error === "string" ? error : (error && (error.message || error.error)) || ""
+                )).filter(Boolean).join(" ");
+            } else if (data && data.message) text = data.message;
+        } catch (_) { /* not JSON */ }
+        if (!text) {
+            try { text = (await response.clone().text()).slice(0, 180); } catch (_) { text = ""; }
+        }
+        if (response.status === 401 || response.status === 403) {
+            return t("mail_auth_error", "Canvas refused the request. Reload the page and sign in again if this keeps happening.");
+        }
+        return text || t("mail_request_failed", "Canvas rejected the request ({{STATUS}}).").replace("{{STATUS}}", String(response.status));
+    }
+
+    async function getJson(url) {
+        const response = await pageFetch(url, { headers: { accept: "application/json" } });
+        if (!response.ok) throw new Error(await errorMessage(response));
+        return response.json();
+    }
+
+    // Canvas takes either JSON or form bodies; form encoding is the one every
+    // release understands, and it keeps recipients[]/attachment_ids[] obvious.
+    async function postForm(path, pairs, method) {
+        const body = new URLSearchParams();
+        (pairs || []).forEach(([key, value]) => {
+            if (value === undefined || value === null) return;
+            body.append(key, String(value));
+        });
+        const response = await pageFetch(domain() + path, {
+            method: method || "POST",
+            headers: {
+                "content-type": "application/x-www-form-urlencoded; charset=UTF-8",
+                accept: "application/json",
+                "X-CSRF-Token": csrfToken(),
+                "X-Requested-With": "XMLHttpRequest",
+            },
+            body: body.toString(),
+        });
+        if (!response.ok) throw new Error(await errorMessage(response));
+        if (response.status === 204) return null;
+        try { return await response.json(); } catch (_) { return null; }
+    }
+
+    function domain() {
+        return window.location.origin;
+    }
+
+    function nextPageUrl(linkHeader) {
+        if (!linkHeader) return null;
+        const match = linkHeader.split(",").map((part) => part.trim()).find((part) => /rel="next"/.test(part));
+        if (!match) return null;
+        const url = match.match(/<([^>]+)>/);
+        return url ? url[1] : null;
+    }
+
+    async function fetchPages(url, maxPages) {
+        const all = [];
+        let next = url;
+        for (let page = 0; page < (maxPages || 1) && next; page++) {
+            const response = await pageFetch(next, { headers: { accept: "application/json" } });
+            if (!response.ok) throw new Error(await errorMessage(response));
+            const data = await response.json();
+            if (Array.isArray(data)) all.push(...data);
+            else if (data && Array.isArray(data.conversations)) all.push(...data.conversations);
+            next = nextPageUrl(response.headers.get("Link"));
+        }
+        return { items: all, hasMore: !!next };
+    }
+
+    async function ensureSelfId() {
+        if (state.userId && Date.now() - state.userIdAt < SELF_TTL_MS) return state.userId;
+        try {
+            const me = await getJson(domain() + "/api/v1/users/self");
+            if (me && me.id) {
+                state.userId = me.id;
+                state.userIdAt = Date.now();
+            }
+        } catch (_) { /* the labels fall back to plain names */ }
+        return state.userId;
+    }
+
+    function initials(name) {
+        const parts = String(name || "?").trim().split(/\s+/).filter(Boolean);
+        if (!parts.length) return "?";
+        return (parts[0][0] + (parts.length > 1 ? parts[parts.length - 1][0] : "")).toUpperCase();
+    }
+
+    // Dark, low-saturation fills keep the white initials legible for every
+    // possible name; the hue wheel produced yellows that failed contrast.
+    const AVATAR_COLORS = ["#2f5d8a", "#6a4a8a", "#2b6b5c", "#8a4a5a", "#6b4a1f", "#415b7a", "#5a4a7a", "#3f6b4a"];
+
+    function avatarColor(name) {
+        const text = String(name || "");
+        let hash = 0;
+        for (let i = 0; i < text.length; i++) hash = (hash * 31 + text.charCodeAt(i)) % 997;
+        return AVATAR_COLORS[hash % AVATAR_COLORS.length];
+    }
+
+    function nameHue(name) {
+        let hash = 0;
+        const text = String(name || "");
+        for (let i = 0; i < text.length; i++) hash = (hash * 31 + text.charCodeAt(i)) % 360;
+        return hash;
+    }
+
+    function participantsOf(conv) {
+        return (conv && Array.isArray(conv.participants)) ? conv.participants : [];
+    }
+
+    function othersOf(conv) {
+        const all = participantsOf(conv);
+        const others = state.userId ? all.filter((p) => p.id !== state.userId) : all;
+        return others.length ? others : all;
+    }
+
+    function personName(person) {
+        if (!person) return "";
+        return person.full_name || person.name || person.short_name || "";
+    }
+
+    // Course-wide conversations can have dozens of participants; never dump
+    // every name into a row, header, or the reply label.
+    function peopleSummary(conv) {
+        const names = othersOf(conv).map(personName).filter(Boolean);
+        if (!names.length) return conv && conv.context_name ? conv.context_name : t("mail_you", "You");
+        if (names.length <= 3) return names.join(", ");
+        return names.slice(0, 2).join(", ") + " +" + (names.length - 2);
+    }
+
+    function recipientFromPerson(person) {
+        return {
+            id: person.id,
+            name: personName(person) || String(person.id),
+            avatar_url: person.avatar_url || "",
+        };
+    }
+
+    function defaultReplyRecipients(conv) {
+        const participants = participantsOf(conv);
+        const messages = Array.isArray(conv.messages) ? conv.messages : [];
+        const real = messages.filter((msg) => !msg.generated && msg.author_id !== undefined);
+        const lastOther = real.find((msg) => Number(msg.author_id) !== Number(state.userId));
+        if (lastOther) {
+            const person = participants.find((item) => Number(item.id) === Number(lastOther.author_id));
+            return [person ? recipientFromPerson(person) : {
+                id: lastOther.author_id,
+                name: messageAuthorName(lastOther, conv),
+                avatar_url: "",
+            }];
+        }
+        const others = participants.filter((person) => Number(person.id) !== Number(state.userId));
+        if (others.length) return others.map(recipientFromPerson);
+        const lastReal = real[0];
+        if (lastReal) {
+            const person = participants.find((item) => Number(item.id) === Number(lastReal.author_id));
+            if (person) return [recipientFromPerson(person)];
+        }
+        return participants.map(recipientFromPerson);
+    }
+
+    function conversationName(conv) {
+        if (!conv) return "";
+        const others = othersOf(conv);
+        const names = others.map(personName).filter(Boolean);
+        if (names.length) {
+            if (names.length > 4 && conv.context_name) return conv.context_name;
+            if (names.length > 3) return names.slice(0, 2).join(", ") + " +" + (names.length - 2);
+            return names.join(", ");
+        }
+        if (conv.private === false && conv.context_name) return conv.context_name;
+        return t("mail_you", "You");
+    }
+
+    function conversationAvatar(conv) {
+        if (!conv) return "";
+        if (conv.avatar_url) return conv.avatar_url;
+        const first = othersOf(conv)[0];
+        return (first && first.avatar_url) || "";
+    }
+
+    function isUnread(conv) {
+        return !!conv && conv.workflow_state === "unread";
+    }
+
+    function hasAttachments(conv) {
+        const props = (conv && conv.properties) || [];
+        return Array.isArray(props) && props.some((p) => String(p).toLowerCase() === "attachments");
+    }
+
+    // Gmail-ish list timestamps: time today, "Mon D" this year, "M/D/YY" after.
+    function listTime(value) {
+        const date = value ? new Date(value) : null;
+        if (!date || isNaN(date.getTime())) return "";
+        const now = new Date();
+        const sameDay = date.toDateString() === now.toDateString();
+        if (sameDay) return date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+        if (date.getFullYear() === now.getFullYear()) return date.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+        return date.toLocaleDateString(undefined, { year: "2-digit", month: "numeric", day: "numeric" });
+    }
+
+    function fullTime(value) {
+        const date = value ? new Date(value) : null;
+        if (!date || isNaN(date.getTime())) return "";
+        return date.toLocaleString(undefined, {
+            weekday: "short", year: "numeric", month: "short", day: "numeric",
+            hour: "numeric", minute: "2-digit",
+        });
+    }
+
+    function shortRelative(value) {
+        const date = value ? new Date(value) : null;
+        if (!date || isNaN(date.getTime())) return "";
+        const diff = Date.now() - date.getTime();
+        const minutes = Math.round(diff / 60000);
+        if (minutes < 1) return t("mail_just_now", "just now");
+        if (minutes < 60) return t("mail_min_ago", "{{N}}m ago").replace("{{N}}", String(minutes));
+        const hours = Math.round(minutes / 60);
+        if (hours < 24) return t("mail_hour_ago", "{{N}}h ago").replace("{{N}}", String(hours));
+        const days = Math.round(hours / 24);
+        if (days < 7) return t("mail_day_ago", "{{N}}d ago").replace("{{N}}", String(days));
+        return listTime(value);
+    }
+
+    function formatMessageTime(value) {
+        const date = value ? new Date(value) : null;
+        if (!date || isNaN(date.getTime())) return "";
+        const dateText = date.toLocaleDateString(undefined, { month: "long", day: "numeric", year: "numeric" });
+        const timeText = date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+        const absolute = dateText + " at " + timeText;
+        const diff = Date.now() - date.getTime();
+        // Relative help is useful for recent mail; older messages keep only the stamp.
+        if (Math.abs(diff) <= 30 * 24 * 60 * 60 * 1000) {
+            const relative = getRelativeDate(date, true).time;
+            const relativeText = diff >= 0
+                ? t("relative_ago", "{{TIME}} ago").replace("{{TIME}}", relative)
+                : t("relative_in", "in {{TIME}}").replace("{{TIME}}", relative);
+            return absolute + " (" + relativeText + ")";
+        }
+        return absolute;
+    }
+
+    function quoteLineText(segment) {
+        return segment
+            .replace(/<[^>]*>/g, " ")
+            .replace(/&gt;/gi, ">")
+            .replace(/&nbsp;/gi, " ")
+            .trim();
+    }
+
+    function collapseQuotedHtml(html) {
+        // Split into line-ish units first, so text that follows the quoted run
+        // stays outside the collapsed block instead of being swallowed with it.
+        const parts = html.split(/(<br\s*\/?>|<\/p>|<\/div>|<\/li>|<\/blockquote>|<\/h[1-6]>)/i);
+        const units = [];
+        for (let i = 0; i < parts.length; i += 2) {
+            units.push({ html: parts[i] + (parts[i + 1] || ""), text: quoteLineText(parts[i]) });
+        }
+        const start = units.findIndex((unit) => unit.text.startsWith(">"));
+        if (start < 0) return html;
+        let end = start;
+        while (end + 1 < units.length) {
+            const next = units[end + 1];
+            if (!next.text || next.text.startsWith(">")) { end++; continue; }
+            break;
+        }
+        const quoted = units.slice(start, end + 1).map((unit) => unit.html).join("");
+        if (!quoted) return html;
+        const before = units.slice(0, start).map((unit) => unit.html).join("");
+        const after = units.slice(end + 1).map((unit) => unit.html).join("");
+        const tag = /<(?:p|div|li|blockquote|h[1-6])[\s>]/i.test(quoted) ? "div" : "span";
+        return before
+            + `<${tag} class="cr-mail-quoted-wrap">`
+            + '<a href="#" class="cr-mail-show-quoted" data-action="show-quoted">' + esc(t("mail_show_quoted", "Show quoted text")) + "</a>"
+            + `<${tag} class="cr-mail-quoted" hidden>${quoted}</${tag}></${tag}>`
+            + after;
+    }
+
+    function newlinesToBreaks(doc) {
+        const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
+        const nodes = [];
+        while (walker.nextNode()) nodes.push(walker.currentNode);
+        nodes.forEach((node) => {
+            if (!/\r?\n/.test(node.nodeValue)) return;
+            if (!node.nodeValue.trim()) return;
+            const parent = node.parentElement;
+            if (parent && /^(PRE|CODE|TEXTAREA)$/.test(parent.tagName)) return;
+            const parts = node.nodeValue.split(/\r?\n/);
+            const fragment = doc.createDocumentFragment();
+            parts.forEach((part, index) => {
+                if (index) fragment.appendChild(doc.createElement("br"));
+                fragment.appendChild(doc.createTextNode(part));
+            });
+            node.parentNode.replaceChild(fragment, node);
+        });
+    }
+
+    // Message HTML is authored in Canvas and shown here in the same origin, but
+    // it is still user content: drop scriptable nodes/attributes and force links
+    // to open in a new tab before it touches innerHTML.
+    // Only schemes that can never execute script. Anything relative is allowed
+    // (Canvas stores links like /courses/1/files/2); data: is allowed for
+    // images only. The value is decoded by the DOM parser already, so control
+    // characters must be stripped before the scheme check: "java\tscript:" is
+    // parsed as javascript: by the browser.
+    function safeUrl(value, allowDataImage) {
+        const raw = String(value || "").trim();
+        if (!raw) return "";
+        const cleaned = raw.replace(/[\u0000-\u0020\u007f-\u00a0]+/g, "");
+        const scheme = cleaned.match(/^([a-z][a-z0-9+.-]*):/i);
+        if (scheme) {
+            const name = scheme[1].toLowerCase();
+            if (name === "http" || name === "https" || name === "mailto" || name === "tel") return raw;
+            if (allowDataImage && /^data:image\//i.test(cleaned)) return raw;
+            return "";
+        }
+        return raw;
+    }
+
+    function sanitizeMessageHtml(html) {
+        if (!html) return "";
+        const raw = String(html);
+        // Canvas stores bodies as HTML, but some integrations (and our own plain
+        // textarea replies) submit text with newlines. Honour those without
+        // letting the text run together.
+        if (!/<[a-z!/]/i.test(raw)) return collapseQuotedHtml(esc(raw).replace(/\r?\n/g, "<br>"));
+        const doc = new DOMParser().parseFromString(raw, "text/html");
+        // SVG/MathML can carry script through SMIL <set>/<animate> and friends,
+        // so the whole namespace is dropped rather than hand-picked.
+        doc.querySelectorAll("script,style,link,meta,title,base,iframe,frame,object,embed,form,input,button,textarea,select,option,svg,math,foreignObject,foreignobject,set,animate,animateMotion,animatemotion,animateTransform,animatetransform,mpath,use").forEach((node) => node.remove());
+        doc.querySelectorAll("*").forEach((el) => {
+            Array.from(el.attributes).forEach((attr) => {
+                const name = attr.name.toLowerCase();
+                const value = String(attr.value || "");
+                // id/name would let a message clobber the mail client's own ids
+                // or shadow form fields; style could cover the whole overlay.
+                if (name.startsWith("on") || name.startsWith("aria-") || name.startsWith("data-") ||
+                    name === "srcdoc" || name === "formaction" ||
+                    name === "id" || name === "name" || name === "style" || name === "class" ||
+                    name === "role" || name === "tabindex" || name === "contenteditable" ||
+                    name === "autofocus" || name === "draggable") {
+                    el.removeAttribute(attr.name);
+                    return;
+                }
+                if (name === "href" || name === "xlink:href" || name === "action" || name === "src") {
+                    if (!safeUrl(value, name === "src")) el.removeAttribute(attr.name);
+                }
+            });
+            if (el.tagName === "A") {
+                el.setAttribute("target", "_blank");
+                el.setAttribute("rel", "noopener noreferrer");
+            }
+            if (el.tagName === "IMG") {
+                el.setAttribute("loading", "lazy");
+                el.setAttribute("referrerpolicy", "no-referrer");
+            }
+        });
+        newlinesToBreaks(doc);
+        return collapseQuotedHtml(doc.body.innerHTML);
+    }
+
+    function messageAuthorName(msg, conv) {
+        const person = participantsOf(conv).find((p) => p.id === msg.author_id);
+        if (person) return personName(person);
+        if (state.userId && msg.author_id === state.userId) return t("mail_you", "You");
+        return t("mail_someone", "Someone");
+    }
+
+    function messageAuthorAvatar(msg, conv) {
+        const person = participantsOf(conv).find((p) => p.id === msg.author_id);
+        return (person && person.avatar_url) || "";
+    }
+
+    function messageIsMine(msg) {
+        return !!state.userId && msg.author_id === state.userId;
+    }
+
+    function avatarHtml(name, url, extraClass) {
+        const cls = "cr-mail-avatar" + (extraClass ? " " + extraClass : "");
+        const label = initials(name);
+        const style = `--cr-mail-avatar-bg:${avatarColor(name)}`;
+        if (url) {
+            return `<span class="${cls}" style="${style}" data-initials="${esc(label)}"><img src="${esc(url)}" alt="" loading="lazy" referrerpolicy="no-referrer"></span>`;
+        }
+        return `<span class="${cls}" style="${style}" data-initials="${esc(label)}" aria-hidden="true">${esc(label)}</span>`;
+    }
+
+    function icon(name, size) {
+        const s = size || 18;
+        const open = `<svg viewBox="0 0 24 24" width="${s}" height="${s}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">`;
+        switch (name) {
+            case "inbox":
+                return open + '<path d="M4 5h16v11H4z"/><path d="M4 13h5l1 2h4l1-2h5"/>' + "</svg>";
+            case "dot":
+                return open + '<circle cx="12" cy="12" r="5" fill="currentColor" stroke="none"/>' + "</svg>";
+            case "star":
+                return open + '<path d="M12 3.5l2.6 5.5 5.9.8-4.3 4.2 1 5.9-5.2-2.9-5.2 2.9 1-5.9L3.5 9.8l5.9-.8z"/>' + "</svg>";
+            case "star-filled":
+                return `<svg viewBox="0 0 24 24" width="${s}" height="${s}" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5l2.6 5.5 5.9.8-4.3 4.2 1 5.9-5.2-2.9-5.2 2.9 1-5.9L3.5 9.8l5.9-.8z"/></svg>`;
+            case "send":
+                return open + '<path d="M21 3L10 14"/><path d="M21 3l-7 18-4-7-7-4z"/>' + "</svg>";
+            case "archive":
+                return open + '<rect x="3" y="4" width="18" height="4" rx="1"/><path d="M5 8v11a1 1 0 001 1h12a1 1 0 001-1V8"/><path d="M10 12h4"/>' + "</svg>";
+            case "reply":
+                return open + '<path d="M9 14L4 9l5-5"/><path d="M4 9h8a7 7 0 017 7v3"/>' + "</svg>";
+            case "forward":
+                return open + '<path d="M15 14l5-5-5-5"/><path d="M20 9h-8a7 7 0 00-7 7v3"/>' + "</svg>";
+            case "compose":
+                return open + '<path d="M4 20h4l10.5-10.5a2.1 2.1 0 00-3-3L5 17v3z"/><path d="M13.5 5.5l3 3"/>' + "</svg>";
+            case "refresh":
+                return open + '<path d="M20 11a8 8 0 10-2.3 5.7"/><path d="M20 4v7h-7"/>' + "</svg>";
+            case "search":
+                return open + '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.2-3.2"/>' + "</svg>";
+            case "back":
+                return open + '<path d="M15 18l-6-6 6-6"/>' + "</svg>";
+            case "trash":
+                return open + '<path d="M4 7h16"/><path d="M9 7V5h6v2"/><path d="M6 7l1 13h10l1-13"/><path d="M10 11v6M14 11v6"/>' + "</svg>";
+            case "mail-open":
+                return open + '<path d="M3 8l9 6 9-6"/><rect x="3" y="5" width="18" height="14" rx="2"/>' + "</svg>";
+            case "mail":
+                return open + '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/>' + "</svg>";
+            case "paperclip":
+                return open + '<path d="M20.5 11.5l-8.8 8.8a5 5 0 01-7.1-7.1l9-9a3.4 3.4 0 014.8 4.8l-9 9a1.8 1.8 0 01-2.5-2.5l8.3-8.3"/>' + "</svg>";
+            case "close":
+                return open + '<path d="M6 6l12 12M18 6L6 18"/>' + "</svg>";
+            case "chevron":
+                return open + '<path d="M9 6l6 6-6 6"/>' + "</svg>";
+            case "menu":
+                return open + '<path d="M4 7h16M4 12h16M4 17h16"/>' + "</svg>";
+            case "check":
+                return open + '<path d="M4 12.5l5 5L20 6.5"/>' + "</svg>";
+            default:
+                return open + '<circle cx="12" cy="12" r="8"/>' + "</svg>";
+        }
+    }
+
+    // Pick near-black or white for text sitting on the theme's accent colour.
+    // Reading --bcbackground-0 is not reliable: themes ship both dark and light
+    // "dark mode" presets, so measure the accent itself and keep the better ratio.
+    function applyAccentInk() {
+        if (!root) return;
+        try {
+            const probe = document.createElement("span");
+            probe.style.cssText = "position:absolute;left:-9999px;top:0;width:0;height:0;";
+            probe.style.color = "var(--cr-mail-accent)";
+            root.appendChild(probe);
+            const rgb = getComputedStyle(probe).color;
+            probe.remove();
+            const match = rgb.match(/rgba?\(([^)]+)\)/);
+            if (!match) return;
+            const [r, g, b] = match[1].split(",").slice(0, 3).map((part) => parseFloat(part) / 255);
+            const lin = (c) => (c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
+            const luminance = 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+            const white = 1.05 / (luminance + 0.05);
+            const black = (luminance + 0.05) / 0.05;
+            root.style.setProperty("--cr-mail-on-accent", white >= black ? "#ffffff" : "#0b1014");
+        } catch (_) { /* keep the CSS fallback */ }
+    }
+
+    // ---------------------------------------------------------------------
+    // Layout: sit inside Canvas' content column so the native / Better
+    // Sidebar stays visible and interactive.
+    // ---------------------------------------------------------------------
+    function mailContentElement() {
+        return document.getElementById("content")
+            || document.getElementById("not_right_side")
+            || document.getElementById("content-wrapper");
+    }
+
+    function positionMailOverContent() {
+        if (!root) return;
+        const content = mailContentElement();
+        if (!content) {
+            ["left", "top", "width", "height", "right", "bottom"].forEach((prop) => root.style.removeProperty(prop));
+            return;
+        }
+        const rect = content.getBoundingClientRect();
+        if (!rect.width || !rect.height) return;
+        const left = Math.max(0, Math.round(rect.left));
+        const top = Math.max(0, Math.round(rect.top));
+        root.style.setProperty("left", left + "px");
+        root.style.setProperty("top", top + "px");
+        root.style.setProperty("width", Math.max(0, Math.round(rect.width)) + "px");
+        root.style.setProperty("height", Math.max(0, Math.round(rect.height)) + "px");
+        root.style.setProperty("right", "auto");
+        root.style.setProperty("bottom", "auto");
+    }
+
+    // The native content column carries the themed glass surface (custom
+    // background tint + blur). Copy it onto the overlay, then hide the native
+    // column so its inbox cannot show through the glass.
+    function copyContentSurface() {
+        if (!root) return;
+        const content = mailContentElement();
+        if (!content) {
+            root.style.removeProperty("background");
+            root.style.removeProperty("backdrop-filter");
+            root.style.removeProperty("-webkit-backdrop-filter");
+            return;
+        }
+        const cs = getComputedStyle(content);
+        const transparent = cs.backgroundImage === "none"
+            && /rgba?\(\s*0\s*,\s*0\s*,\s*0\s*,\s*0\s*\)/.test(cs.backgroundColor);
+        root.style.setProperty("background", transparent ? "var(--cr-mail-bg)" : cs.background, "important");
+        const blur = cs.backdropFilter && cs.backdropFilter !== "none" ? cs.backdropFilter : "none";
+        root.style.setProperty("backdrop-filter", blur, "important");
+        root.style.setProperty("-webkit-backdrop-filter", blur, "important");
+        if (cs.borderRadius && cs.borderRadius !== "0px") root.style.setProperty("border-radius", cs.borderRadius, "important");
+    }
+
+    function refreshMailChrome() {
+        if (!root) return;
+        positionMailOverContent();
+        copyContentSurface();
+    }
+
+    function scheduleMailChromeRefresh() {
+        refreshMailChrome();
+        clearTimeout(surfaceTimer);
+        surfaceTimer = setTimeout(refreshMailChrome, 90);
+    }
+
+    function startGeometryWatch() {
+        stopGeometryWatch();
+        const content = mailContentElement();
+        watchedContent = content;
+        if (window.ResizeObserver && content) {
+            mailResizeObserver = new ResizeObserver(() => positionMailOverContent());
+            mailResizeObserver.observe(content);
+            const sidebar = document.getElementById("better-sidebar-container");
+            if (sidebar) mailResizeObserver.observe(sidebar);
+        }
+        window.addEventListener("resize", positionMailOverContent);
+    }
+
+    function stopGeometryWatch() {
+        if (mailResizeObserver) {
+            try { mailResizeObserver.disconnect(); } catch (_) { /* already gone */ }
+            mailResizeObserver = null;
+        }
+        window.removeEventListener("resize", positionMailOverContent);
+        watchedContent = null;
+    }
+
+    function ensureGeometryWatch() {
+        const content = mailContentElement();
+        if (content && content !== watchedContent) startGeometryWatch();
+    }
+
+    // ---------------------------------------------------------------------
+    // Mount / unmount
+    // ---------------------------------------------------------------------
+    function buildShell() {
+        const el = document.createElement("div");
+        el.id = ROOT_ID;
+        el.className = "cr-mail";
+        el.setAttribute("role", "application");
+        el.setAttribute("aria-label", t("canvas_mail", "Canvas Mail Refined"));
+        el.innerHTML = `
+            <div class="cr-mail-shell">
+                <aside class="cr-mail-rail" id="cr-mail-rail" aria-label="${esc(t("mail_folders", "Folders"))}"></aside>
+                <section class="cr-mail-listpane" aria-label="${esc(t("mail_conversations", "Conversations"))}">
+                    <div class="cr-mail-listhead">
+                        <button type="button" class="cr-mail-icon-btn cr-mail-rail-toggle" data-action="toggle-rail" title="${esc(t("mail_folders", "Folders"))}" aria-label="${esc(t("mail_folders", "Folders"))}">${icon("menu", 17)}</button>
+                        <label class="cr-mail-search">
+                            ${icon("search", 16)}
+                            <input id="cr-mail-search" type="search" autocomplete="off" spellcheck="false" placeholder="${esc(t("mail_search", "Search mail"))}">
+                        </label>
+                    </div>
+                    <div class="cr-mail-list-title" id="cr-mail-list-title"></div>
+                    <div class="cr-mail-list" id="cr-mail-list"></div>
+                </section>
+                <section class="cr-mail-reader" id="cr-mail-reader" aria-label="${esc(t("mail_reading_pane", "Reading pane"))}"></section>
+            </div>
+            <div class="cr-mail-modal-host" id="cr-mail-modal-host"></div>
+            <div class="cr-mail-toasts" id="cr-mail-toasts" role="status" aria-live="polite"></div>
+        `;
+        bindRootEvents(el);
+        return el;
+    }
+
+    // content.js' page-wide entrance animation sets opacity:0/translateY on every
+    // element while it waits for Canvas to settle. Mounting inside that window can
+    // leave the overlay invisible or offset if the transition never runs (paused or
+    // occluded tab), so wait for the animation classes to be gone first.
+    function entranceAnimationActive() {
+        const cl = document.documentElement.classList;
+        return cl.contains("cr-anim-entrance-prep") || cl.contains("cr-anim-entrance") || cl.contains("cr-anim-stagger");
+    }
+
+    function cancelEntranceTransitions() {
+        if (!root) return;
+        try {
+            root.getAnimations({ subtree: true }).forEach((animation) => {
+                if (animation.constructor && animation.constructor.name === "CSSTransition") animation.cancel();
+            });
+        } catch (_) { /* Web Animations unavailable: the CSS exclusions still apply */ }
+    }
+
+    function mount() {
+        if (mounted || !enabled || !isConversationsPath() || !document.body || !looksLikeCanvasPage()) return;
+        if (!root || !document.body.contains(root)) {
+            root = buildShell();
+            document.body.appendChild(root);
+        }
+        document.documentElement.classList.add(HTML_CLASS);
+        document.documentElement.classList.remove("cr-mail-pending");
+        // Only the content column is ours; leave the Better/native sidebar and
+        // global chrome interactive. visibility:hidden (CSS) takes the native
+        // inbox out of paint and tab order without altering its geometry.
+        const nativeContent = document.getElementById("content");
+        if (nativeContent) nativeContent.setAttribute("inert", "");
+        if (!state.savedTitle) state.savedTitle = document.title;
+        document.title = t("canvas_mail", "Canvas Mail Refined");
+        mounted = true;
+        root.classList.toggle("cr-mail-anim-in", state.animIn);
+        document.addEventListener("keydown", onKeydown, true);
+        start();
+        renderAll();
+        positionMailOverContent();
+        copyContentSurface();
+        startGeometryWatch();
+        cancelEntranceTransitions();
+        applyAccentInk();
+        if (state.activeContextsOnly) loadActiveContexts();
+        loadCourseDirectory();
+        loadCourseColors();
+        // content.js applies the saved dark preset and wallpaper from async
+        // storage reads; re-measure once those land.
+        [120, 600, 1800, 3200].forEach((ms) => setTimeout(() => {
+            applyAccentInk();
+            refreshMailChrome();
+        }, ms));
+    }
+
+    function unmount() {
+        document.documentElement.classList.remove(HTML_CLASS);
+        document.documentElement.classList.remove("cr-mail-pending");
+        const nativeContent = document.getElementById("content");
+        if (nativeContent) nativeContent.removeAttribute("inert");
+        if (state.savedTitle !== null) {
+            document.title = state.savedTitle;
+            state.savedTitle = null;
+        }
+        stopGeometryWatch();
+        document.removeEventListener("keydown", onKeydown, true);
+        mounted = false;
+        if (!root) return;
+        try { root.remove(); } catch (_) { /* already gone */ }
+        root = null;
+        clearTimeout(listSearchTimer);
+        clearTimeout(recipientTimer);
+        clearTimeout(replyRecipientTimer);
+        clearTimeout(entranceWaitTimer);
+        clearTimeout(surfaceTimer);
+        clearTimeout(toastTimer);
+        clearInterval(unreadTimer);
+        clearInterval(refreshAgeTimer);
+        unreadTimer = 0;
+        refreshAgeTimer = 0;
+        state.compose = null;
+        state.mobileReader = false;
+        state.confirmDelete = null;
+        state.openId = null;
+        state.detail = null;
+        state.lastReply = "";
+    }
+
+    function syncMountState() {
+        if (enabled) {
+            if (isConversationsPath()) mount();
+            else unmount();
+        } else {
+            unmount();
+        }
+    }
+
+    function startUnreadTimer() {
+        clearInterval(unreadTimer);
+        unreadTimer = setInterval(() => {
+            if (document.hidden || !mounted) return;
+            loadUnreadCount();
+        }, 120 * 1000);
+        clearInterval(refreshAgeTimer);
+        refreshAgeTimer = setInterval(updateRefreshAge, 10000);
+    }
+
+    function start() {
+        startUnreadTimer();
+        if (state.ready) {
+            loadUnreadCount();
+            loadFolder(state.folder);
+            const deepId = idFromLocation();
+            if (deepId) openConversationById(deepId, true);
+            return;
+        }
+        state.ready = true;
+        state.listLoading = true;
+        renderList();
+        (async () => {
+            await ensureSelfId();
+            if (!mounted) return;
+            loadUnreadCount();
+            await loadFolder(state.folder);
+            if (!mounted) return;
+            const deepId = idFromLocation();
+            if (deepId) openConversationById(deepId, true);
+        })();
+    }
+
+    function idFromLocation() {
+        const pathMatch = location.pathname.match(/^\/conversations\/(\d+)(?:\/|$)/);
+        if (pathMatch) return Number(pathMatch[1]);
+        const query = new URLSearchParams(location.search);
+        const q = query.get("conversation") || query.get("id");
+        if (q && /^\d+$/.test(q)) return Number(q);
+        const hash = (location.hash || "").replace(/^#/, "");
+        const hashMatch = hash.match(/(?:conversation|conversations?[=/])(\d+)/i) || hash.match(/^\/(\d+)$/);
+        if (hashMatch) return Number(hashMatch[1]);
+        return null;
+    }
+
+    function renderAll() {
+        if (!root) return;
+        renderRail();
+        renderList();
+        renderReader();
+        renderCompose();
+        const search = root.querySelector("#cr-mail-search");
+        if (search && search.value !== state.search) search.value = state.search;
+        root.classList.toggle("cr-mail-rail-open", state.railOpen);
+        root.classList.toggle("cr-mail-mobile-reader", state.mobileReader && !!state.openId);
+    }
+
+    function updateRefreshAge() {
+        if (!root) return;
+        const el = root.querySelector("#cr-mail-refresh-age");
+        if (!el) return;
+        if (!state.lastRefreshAt) {
+            el.textContent = "";
+            el.removeAttribute("title");
+            return;
+        }
+        const seconds = Math.max(0, Math.round((Date.now() - state.lastRefreshAt) / 1000));
+        let value;
+        if (seconds < 5) value = t("mail_just_now", "just now");
+        else if (seconds < 60) value = seconds + "s";
+        else if (seconds < 3600) value = Math.floor(seconds / 60) + "m";
+        else value = Math.floor(seconds / 3600) + "h";
+        el.textContent = value;
+        el.title = t("mail_last_refresh", "Last refreshed {{TIME}} ago").replace("{{TIME}}", value);
+    }
+
+    function showToast(text, tone) {
+        if (!root) return;
+        const host = root.querySelector("#cr-mail-toasts");
+        if (!host) return;
+        host.innerHTML = `<div class="cr-mail-toast${tone === "error" ? " is-error" : ""}">${esc(text)}</div>`;
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => { host.innerHTML = ""; }, tone === "error" ? 6000 : 3200);
+    }
+
+    function folderLabel(id) {
+        const found = FOLDERS.find((folder) => folder.id === id);
+        return found ? t("mail_folder_" + id, found.label) : id;
+    }
+
+    // ---------------------------------------------------------------------
+    // Rail: folders, unread badge, course/group filters
+    // ---------------------------------------------------------------------
+    function renderRail() {
+        if (!root) return;
+        const rail = root.querySelector("#cr-mail-rail");
+        if (!rail) return;
+
+        const folders = FOLDERS.map((folder) => {
+            const active = state.folder === folder.id ? " is-active" : "";
+            let count = "";
+            if (folder.id === "inbox" || folder.id === "unread") {
+                const n = Number(state.unreadCount);
+                if (Number.isFinite(n) && n > 0) count = `<span class="cr-mail-count">${n > 99 ? "99+" : n}</span>`;
+            }
+            return `
+                <button type="button" class="cr-mail-folder${active}" data-action="folder" data-folder="${folder.id}" ${state.folder === folder.id ? 'aria-current="page"' : ""}>
+                    <span class="cr-mail-folder-icon">${icon(folder.icon, 17)}</span>
+                    <span class="cr-mail-folder-label">${esc(folderLabel(folder.id))}</span>
+                    ${count}
+                </button>`;
+        }).join("");
+
+        // Course/group chips come from the conversations currently loaded. The
+        // Active-only switch keeps concluded courses and old groups out of the
+        // filter list; direct conversations have no context and stay untouched.
+        const allContexts = Array.from(new Set(state.list.map((conv) => conv.context_name).filter(Boolean))).sort();
+        const contextCodes = new Map();
+        state.list.forEach((conv) => {
+            if (conv.context_name && !contextCodes.has(conv.context_name)) contextCodes.set(conv.context_name, conv.context_code || "");
+        });
+        const contexts = activeContextsFor(allContexts);
+        const activeToggle = `
+            <label class="cr-mail-active-toggle" title="${esc(t("mail_active_only_tooltip", "Only show courses and groups with an active enrollment"))}">
+                <input type="checkbox" id="cr-mail-active-only" ${state.activeContextsOnly ? "checked" : ""}>
+                <span>${esc(t("mail_active_only", "Active"))}</span>
+            </label>`;
+        const hiddenByActive = state.activeContextsOnly && state.activeContextCodes && allContexts.length && !contexts.length;
+        const contextHtml = allContexts.length ? `
+            <div class="cr-mail-rail-section">
+                <div class="cr-mail-rail-title-row">
+                    <span class="cr-mail-rail-title">${esc(t("mail_contexts", "Courses & groups"))}</span>
+                    ${activeToggle}
+                </div>
+                ${contexts.map((name) => {
+                    const color = courseColorForCode(contextCodes.get(name));
+                    return `
+                    <button type="button" class="cr-mail-context${state.context === name ? " is-active" : ""}" data-action="context" data-context="${esc(name)}" title="${esc(name)}"${color ? ` style="--cr-mail-context-color:${esc(color)}"` : ""}>
+                        <span class="cr-mail-context-dot" aria-hidden="true"></span>
+                        <span class="cr-mail-context-label">${esc(name)}</span>
+                    </button>`;
+                }).join("")}
+                ${hiddenByActive ? `<div class="cr-mail-rail-empty">${esc(t("mail_no_active_contexts", "No active courses or groups here"))}</div>` : ""}
+            </div>` : "";
+
+        rail.innerHTML = `
+            <button type="button" class="cr-mail-compose-btn" data-action="compose">
+                <span aria-hidden="true">${icon("compose", 18)}</span>
+                <span>${esc(t("mail_compose", "Compose"))}</span>
+            </button>
+            <nav class="cr-mail-folders">${folders}</nav>
+            ${contextHtml}
+        `;
+        const toggleInput = rail.querySelector("#cr-mail-active-only");
+        if (toggleInput) {
+            toggleInput.addEventListener("change", () => {
+                state.activeContextsOnly = toggleInput.checked;
+                state.context = "";
+                try { chrome.storage.sync.set({ canvas_mail_active_contexts: state.activeContextsOnly }); } catch (_) { /* extension context gone */ }
+                if (state.activeContextsOnly) loadActiveContexts();
+                renderRail();
+                renderList();
+            });
+        }
+    }
+
+    function activeContextsFor(contexts) {
+        if (!state.activeContextsOnly || !state.activeContextCodes) return contexts;
+        const codeByName = new Map();
+        state.list.forEach((conv) => {
+            if (conv.context_name && !codeByName.has(conv.context_name)) codeByName.set(conv.context_name, conv.context_code || "");
+        });
+        return contexts.filter((name) => {
+            const code = codeByName.get(name) || "";
+            if (/^(course|group)_/.test(code)) return state.activeContextCodes.has(code);
+            // Accounts, direct messages and any other non-course context are
+            // never hidden by this switch.
+            return true;
+        });
+    }
+
+    async function loadActiveContexts() {
+        if (state.activeContextsLoading || state.activeContextCodes) return;
+        state.activeContextsLoading = true;
+        try {
+            const [courses, groups] = await Promise.all([
+                fetchPages(domain() + "/api/v1/courses?enrollment_state=active&per_page=100", 3),
+                fetchPages(domain() + "/api/v1/users/self/groups?per_page=100", 2),
+            ]);
+            const codes = new Set();
+            const names = new Set();
+            const courseList = [];
+            const groupList = [];
+            courses.items.forEach((course) => {
+                if (!course || !course.id) return;
+                const code = "course_" + course.id;
+                codes.add(code);
+                if (course.name) names.add(course.name);
+                courseList.push({ id: code, name: course.name || ("Course " + course.id) });
+                if (course.name) state.courseNameById[String(course.id)] = course.name;
+            });
+            groups.items.forEach((group) => {
+                if (!group || !group.id) return;
+                const code = "group_" + group.id;
+                codes.add(code);
+                if (group.name) names.add(group.name);
+                groupList.push({ id: code, name: group.name || ("Group " + group.id) });
+            });
+            courseList.sort((a, b) => a.name.localeCompare(b.name));
+            groupList.sort((a, b) => a.name.localeCompare(b.name));
+            state.activeContextCodes = codes;
+            state.activeContextNames = names;
+            state.activeCourseList = courseList;
+            state.activeGroupList = groupList;
+        } catch (_) {
+            // Leave the sets unset: showing every context is safer than hiding
+            // courses because one auxiliary request failed.
+            state.activeContextCodes = null;
+            state.activeContextNames = null;
+        } finally {
+            state.activeContextsLoading = false;
+            renderRail();
+            updateComposeContextOptions();
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Conversation list
+    // ---------------------------------------------------------------------
+    function folderUrl(folder) {
+        const params = new URLSearchParams();
+        params.set("per_page", String(LIST_PER_PAGE));
+        params.append("include[]", "participant_avatars");
+        const scope = FOLDER_SCOPES[folder];
+        if (scope) params.set("scope", scope);
+        return domain() + "/api/v1/conversations?" + params.toString();
+    }
+
+    function visibleConversations() {
+        const query = state.search.trim().toLowerCase();
+        return state.list.filter((conv) => {
+            if (state.context && conv.context_name !== state.context) return false;
+            if (!query) return true;
+            const haystack = [
+                conv.subject,
+                conv.last_message,
+                conv.context_name,
+                ...participantsOf(conv).map(personName),
+            ].join(" ").toLowerCase();
+            return haystack.includes(query);
+        });
+    }
+
+    function listRow(conv) {
+        const unread = isUnread(conv);
+        const active = state.openId === conv.id;
+        const name = conversationName(conv);
+        const subject = conv.subject || t("mail_no_subject", "(no subject)");
+        const preview = conv.last_message || "";
+        const time = listTime(conv.last_message_at || conv.start_at);
+        const starred = !!conv.starred;
+        const attachments = hasAttachments(conv) ? `<span class="cr-mail-row-attach" title="${esc(t("mail_has_attachments", "Has attachments"))}">${icon("paperclip", 13)}</span>` : "";
+        const count = Number(conv.message_count) > 1 ? `<span class="cr-mail-row-count">${Number(conv.message_count)}</span>` : "";
+        return `
+            <div class="cr-mail-row${unread ? " is-unread" : ""}${active ? " is-active" : ""}" data-action="open" data-id="${esc(conv.id)}" role="button" tabindex="0" aria-label="${esc(name + " — " + subject)}">
+                ${avatarHtml(name, conversationAvatar(conv))}
+                <div class="cr-mail-row-main">
+                    <div class="cr-mail-row-top">
+                        <span class="cr-mail-row-name">${unread ? '<span class="cr-mail-unread-dot" aria-hidden="true"></span>' : ""}<span class="cr-mail-row-name-text">${esc(name)}</span></span>
+                        <span class="cr-mail-row-time">${esc(time)}</span>
+                    </div>
+                    <div class="cr-mail-row-subject">${esc(subject)}</div>
+                    <div class="cr-mail-row-preview">${attachments}${count}<span>${esc(preview)}</span></div>
+                </div>
+                <button type="button" class="cr-mail-star${starred ? " is-on" : ""}" data-action="star" data-id="${esc(conv.id)}" title="${esc(t("mail_star", "Star"))}" aria-label="${esc(t("mail_star", "Star"))}" aria-pressed="${starred ? "true" : "false"}">${icon(starred ? "star-filled" : "star", 16)}</button>
+            </div>`;
+    }
+
+    function renderList() {
+        if (!root) return;
+        const listEl = root.querySelector("#cr-mail-list");
+        const titleEl = root.querySelector("#cr-mail-list-title");
+        if (!listEl || !titleEl) return;
+        const visible = visibleConversations();
+        const folderName = folderLabel(state.folder);
+        const scopeNote = state.context
+            ? `<button type="button" class="cr-mail-title-chip" data-action="context" data-context="${esc(state.context)}" title="${esc(t("mail_clear_filter", "Clear filter"))}">${esc(state.context)} <span aria-hidden="true">${icon("close", 11)}</span></button>`
+            : "";
+
+        titleEl.innerHTML = `
+            <span class="cr-mail-title-text">${esc(folderName)}</span>
+            <span class="cr-mail-title-count">${state.listLoaded ? visible.length : ""}</span>
+            ${scopeNote}
+            <span class="cr-mail-list-title-actions">
+                <span class="cr-mail-refresh-age" id="cr-mail-refresh-age" aria-live="polite"></span>
+                <button type="button" class="cr-mail-icon-btn cr-mail-title-refresh" data-action="refresh" title="${esc(t("mail_refresh", "Refresh"))}" aria-label="${esc(t("mail_refresh", "Refresh"))}">${icon("refresh", 16)}</button>
+            </span>
+            ${state.listLoading ? '<span class="cr-mail-spinner" aria-label="' + esc(t("mail_loading", "Loading")) + '"></span>' : ""}
+        `;
+        updateRefreshAge();
+
+        if (state.listError && !state.list.length) {
+            listEl.innerHTML = `
+                <div class="cr-mail-empty">
+                    <div class="cr-mail-empty-title">${esc(t("mail_load_failed", "Couldn't load your mail"))}</div>
+                    <p>${esc(state.listError)}</p>
+                    <button type="button" class="cr-mail-btn" data-action="refresh">${esc(t("mail_retry", "Try again"))}</button>
+                </div>`;
+            return;
+        }
+
+        if (!state.listLoaded && state.listLoading) {
+            listEl.innerHTML = Array.from({ length: 6 }).map(() => `
+                <div class="cr-mail-row cr-mail-row-skeleton" aria-hidden="true">
+                    <span class="cr-mail-sk cr-mail-sk-avatar"></span>
+                    <div class="cr-mail-row-main">
+                        <span class="cr-mail-sk cr-mail-sk-line" style="width:55%"></span>
+                        <span class="cr-mail-sk cr-mail-sk-line" style="width:82%"></span>
+                        <span class="cr-mail-sk cr-mail-sk-line" style="width:68%"></span>
+                    </div>
+                </div>`).join("");
+            return;
+        }
+
+        if (!visible.length) {
+            const searching = state.search.trim();
+            listEl.innerHTML = `
+                <div class="cr-mail-empty">
+                    <div class="cr-mail-empty-icon" aria-hidden="true">${icon(searching ? "search" : "inbox", 26)}</div>
+                    <div class="cr-mail-empty-title">${esc(searching ? t("mail_no_results", "No mail matches your search") : t("mail_empty_folder", "Nothing here"))}</div>
+                    <p>${esc(searching ? t("mail_no_results_hint", "Try a different word, or clear the search box.") : t("mail_empty_folder_hint", "New messages will show up here."))}</p>
+                </div>`;
+            return;
+        }
+
+        listEl.innerHTML = visible.map(listRow).join("");
+    }
+
+    function mailCacheKey(kind) {
+        return CACHE_PREFIX + encodeURIComponent(location.origin) + "_" + (state.userId || "anon") + "_" + kind;
+    }
+
+    function readMailCache(kind) {
+        return new Promise((resolve) => {
+            try {
+                chrome.storage.local.get(mailCacheKey(kind), (stored) => {
+                    if (chrome.runtime.lastError) { resolve(null); return; }
+                    const entry = stored && stored[mailCacheKey(kind)];
+                    if (!entry || !entry.at || Date.now() - entry.at > CACHE_TTL_MS) { resolve(null); return; }
+                    resolve(entry);
+                });
+            } catch (_) { resolve(null); }
+        });
+    }
+
+    function writeMailCache(kind, data, extra) {
+        try {
+            chrome.storage.local.set({ [mailCacheKey(kind)]: { at: Date.now(), data, ...(extra || {}) } });
+        } catch (_) { /* extension context gone */ }
+    }
+
+    function removeMailCache(kind) {
+        try { chrome.storage.local.remove(mailCacheKey(kind)); } catch (_) { /* extension context gone */ }
+    }
+
+    async function clearMailCache() {
+        try {
+            const stored = await chrome.storage.local.get(null);
+            const keys = Object.keys(stored || {}).filter((key) => key.startsWith(CACHE_PREFIX));
+            if (keys.length) await chrome.storage.local.remove(keys);
+        } catch (_) { /* extension context gone */ }
+        state.lastRefreshAt = 0;
+        updateRefreshAge();
+        showToast(t("mail_cache_cleared", "Canvas Mail Refined cache cleared"));
+    }
+
+    async function loadFolder(folder, options) {
+        const silent = !!(options && options.silent);
+        const keepFilters = !!(options && options.keepFilters);
+        state.folder = folder;
+        if (!keepFilters) {
+            state.context = "";
+            state.search = "";
+            const searchEl = root && root.querySelector("#cr-mail-search");
+            if (searchEl) searchEl.value = "";
+        }
+        state.listError = "";
+        state.listLoading = true;
+        const gen = ++state.listGen;
+        if (!silent) {
+            const cached = await readMailCache("list_" + folder);
+            if (gen !== state.listGen) return;
+            if (cached && Array.isArray(cached.data)) {
+                state.list = cached.data;
+                state.listHasMore = cached.hasMore === true;
+                state.listLoaded = true;
+                state.lastRefreshAt = cached.at;
+            } else {
+                state.list = [];
+                state.listLoaded = false;
+            }
+        }
+        renderRail();
+        renderList();
+        updateRefreshAge();
+        try {
+            const result = await fetchPages(folderUrl(folder), state.listMaxPages);
+            if (gen !== state.listGen) return;
+            const list = result.items;
+            state.list = list;
+            state.listHasMore = result.hasMore;
+            state.listLoaded = true;
+            state.lastRefreshAt = Date.now();
+            updateRefreshAge();
+            writeMailCache("list_" + folder, list, { hasMore: result.hasMore });
+            // Keep an open conversation in sync with the fresh row (star/unread state).
+            if (state.openId) {
+                const row = list.find((conv) => conv.id === state.openId);
+                if (row && state.detail && state.detail.id === row.id) {
+                    state.detail = { ...row, messages: state.detail.messages, participants: state.detail.participants || row.participants };
+                }
+            }
+        } catch (error) {
+            if (gen !== state.listGen) return;
+            state.listError = (error && error.message) || String(error);
+        } finally {
+            if (gen === state.listGen) {
+                state.listLoading = false;
+                renderRail();
+                renderList();
+            }
+        }
+    }
+
+    async function loadUnreadCount() {
+        try {
+            const data = await getJson(domain() + "/api/v1/conversations/unread_count");
+            const count = data && (data.unread_count !== undefined ? data.unread_count : data);
+            const parsed = Number(count);
+            if (Number.isFinite(parsed)) {
+                state.unreadCount = parsed;
+                renderRail();
+            }
+        } catch (_) { /* the badge is optional */ }
+    }
+
+    function refreshCurrentFolder() {
+        loadUnreadCount();
+        loadFolder(state.folder, { silent: state.list.length > 0, keepFilters: true });
+        if (state.openId) loadConversation(state.openId, { silent: true });
+    }
+
+    // ---------------------------------------------------------------------
+    // Reading pane
+    // ---------------------------------------------------------------------
+    function renderReader() {
+        if (!root) return;
+        root.classList.toggle("cr-mail-mobile-reader", state.mobileReader && !!state.openId);
+        const reader = root.querySelector("#cr-mail-reader");
+        if (!reader) return;
+
+        if (!state.openId) {
+            state.readerConvId = null;
+            reader.innerHTML = `
+                <div class="cr-mail-reader-empty">
+                    <div class="cr-mail-reader-empty-icon" aria-hidden="true">${icon("mail-open", 40)}</div>
+                    <div class="cr-mail-empty-title">${esc(t("mail_pick_conversation", "Select a conversation"))}</div>
+                    <p>${esc(t("mail_pick_hint", "Pick a message on the left, or compose a new one."))}</p>
+                    <button type="button" class="cr-mail-btn" data-action="compose">${esc(t("mail_compose", "Compose"))}</button>
+                </div>`;
+            return;
+        }
+
+        if (state.detailLoading && !state.detail) {
+            reader.innerHTML = `
+                <div class="cr-mail-reader-head">
+                    <div class="cr-mail-reader-topline">
+                        <button type="button" class="cr-mail-icon-btn cr-mail-back-list" data-action="back-to-list" title="${esc(t("mail_back", "Back"))}">${icon("back", 17)}</button>
+                        <span class="cr-mail-spinner"></span>
+                    </div>
+                    <span class="cr-mail-sk cr-mail-sk-line" style="width:62%;height:22px"></span>
+                </div>
+                <div class="cr-mail-thread">
+                    ${Array.from({ length: 2 }).map(() => `<div class="cr-mail-msg"><span class="cr-mail-sk cr-mail-sk-avatar"></span><div class="cr-mail-msg-content"><span class="cr-mail-sk cr-mail-sk-line" style="width:38%"></span><span class="cr-mail-sk cr-mail-sk-line" style="width:90%"></span><span class="cr-mail-sk cr-mail-sk-line" style="width:74%"></span></div></div>`).join("")}
+                </div>`;
+            return;
+        }
+
+        if (state.detailError && !state.detail) {
+            reader.innerHTML = `
+                <div class="cr-mail-reader-head">
+                    <div class="cr-mail-reader-topline">
+                        <button type="button" class="cr-mail-icon-btn cr-mail-back-list" data-action="back-to-list" title="${esc(t("mail_back", "Back"))}">${icon("back", 17)}</button>
+                    </div>
+                </div>
+                <div class="cr-mail-empty">
+                    <div class="cr-mail-empty-title">${esc(t("mail_open_failed", "Couldn't open this conversation"))}</div>
+                    <p>${esc(state.detailError)}</p>
+                    <button type="button" class="cr-mail-btn" data-action="retry-detail">${esc(t("mail_retry", "Try again"))}</button>
+                </div>`;
+            return;
+        }
+
+        const conv = state.detail;
+        if (!conv) return;
+        const previousReply = reader.querySelector("#cr-mail-reply-text");
+        const replyHadFocus = !!previousReply && document.activeElement === previousReply;
+        const replySelection = previousReply
+            ? [previousReply.selectionStart, previousReply.selectionEnd]
+            : null;
+        const previousThread = reader.querySelector("#cr-mail-thread");
+        const sameConversation = state.readerConvId === conv.id;
+        const previousScroll = sameConversation && previousThread ? previousThread.scrollTop : null;
+        const wasAtBottom = !previousThread || (previousThread.scrollHeight - previousThread.scrollTop - previousThread.clientHeight) < 48;
+        const unread = isUnread(conv);
+        const archived = conv.workflow_state === "archived";
+        const starred = !!conv.starred;
+        const people = peopleSummary(conv);
+        const messages = Array.isArray(conv.messages) ? conv.messages.slice().reverse() : [];
+        const confirm = state.confirmDelete === conv.id;
+        const participantList = participantsOf(conv);
+        const shownParticipants = participantList.slice(0, 4);
+        const hiddenParticipants = participantList.length - shownParticipants.length;
+        const participantsBar = shownParticipants.map((person) => avatarHtml(personName(person), person.avatar_url, "is-small")).join("")
+            + (hiddenParticipants > 0 ? `<span class="cr-mail-avatar is-small is-more" aria-hidden="true">+${hiddenParticipants}</span>` : "");
+
+        reader.innerHTML = `
+            <div class="cr-mail-reader-head">
+                <div class="cr-mail-reader-subject-row">
+                    <button type="button" class="cr-mail-icon-btn cr-mail-back-list" data-action="back-to-list" title="${esc(t("mail_back", "Back"))}">${icon("back", 17)}</button>
+                    <h2 class="cr-mail-reader-subject">${esc(conv.subject || t("mail_no_subject", "(no subject)"))}</h2>
+                    <div class="cr-mail-reader-actions">
+                        <button type="button" class="cr-mail-icon-btn${starred ? " is-on" : ""}" data-action="star" data-id="${esc(conv.id)}" title="${esc(t("mail_star", "Star"))}" aria-pressed="${starred ? "true" : "false"}">${icon(starred ? "star-filled" : "star", 17)}</button>
+                        <button type="button" class="cr-mail-icon-btn" data-action="forward" data-id="${esc(conv.id)}" title="${esc(t("mail_forward", "Forward"))}" aria-label="${esc(t("mail_forward", "Forward"))}">${icon("forward", 17)}</button>
+                        <button type="button" class="cr-mail-icon-btn" data-action="toggle-read" data-id="${esc(conv.id)}" title="${esc(unread ? t("mail_mark_read", "Mark as read") : t("mail_mark_unread", "Mark as unread"))}">${icon(unread ? "mail-open" : "mail", 17)}</button>
+                        <button type="button" class="cr-mail-icon-btn" data-action="archive" data-id="${esc(conv.id)}" title="${esc(archived ? t("mail_unarchive", "Move to inbox") : t("mail_archive", "Archive"))}">${icon("archive", 17)}</button>
+                        ${confirm
+                            ? `<span class="cr-mail-confirm">
+                                   <span>${esc(t("mail_delete_confirm", "Delete?"))}</span>
+                                   <button type="button" class="cr-mail-confirm-yes" data-action="delete-confirm" data-id="${esc(conv.id)}">${esc(t("mail_delete_yes", "Delete"))}</button>
+                                   <button type="button" class="cr-mail-confirm-no" data-action="delete-cancel">${esc(t("mail_cancel", "Cancel"))}</button>
+                               </span>`
+                            : `<button type="button" class="cr-mail-icon-btn cr-mail-danger" data-action="delete" data-id="${esc(conv.id)}" title="${esc(t("mail_delete", "Delete"))}">${icon("trash", 17)}</button>`}
+                    </div>
+                </div>
+                <div class="cr-mail-reader-people">
+                    ${conv.context_name ? (() => {
+                        const chipColor = courseColorForCode(conv.context_code);
+                        return `<span class="cr-mail-chip${chipColor ? " has-course-color" : ""}"${chipColor ? ` style="--cr-mail-context-color:${esc(chipColor)}"` : ""}>${chipColor ? '<span class="cr-mail-chip-dot" aria-hidden="true"></span>' : ""}${esc(conv.context_name)}</span>`;
+                    })() : ""}
+                    ${conv.private === false ? `<span class="cr-mail-chip is-quiet">${esc(t("mail_group", "Group"))}</span>` : ""}
+                    <span class="cr-mail-avatar-stack">${participantsBar}</span>
+                    <span class="cr-mail-reader-names">${esc(people)}</span>
+                    <span class="cr-mail-reader-total">${messages.length > 1 ? esc(t("mail_messages_count", "{{N}} messages").replace("{{N}}", String(messages.length))) : ""}</span>
+                </div>
+            </div>
+            <div class="cr-mail-thread" id="cr-mail-thread">
+                ${messages.map((msg) => messageHtml(msg, conv)).join("")}
+            </div>
+            <form class="cr-mail-reply" id="cr-mail-reply-form">
+                <div class="cr-mail-reply-head">
+                    ${icon("reply", 15)}
+                    <span>${esc(t("mail_replying_to", "Reply to {{NAMES}}").replace("{{NAMES}}", state.replyRecipients.map((recipient) => recipient.name).join(", ") || people))}</span>
+                </div>
+                <textarea id="cr-mail-reply-text" placeholder="${esc(t("mail_reply_placeholder", "Write a reply…"))}" rows="3">${esc(state.lastReply)}</textarea>
+                <div class="cr-mail-reply-actions">
+                    <span class="cr-mail-kbd-hint">${esc(t("mail_send_hint", "Ctrl/Cmd + Enter to send"))}</span>
+                    <button type="submit" class="cr-mail-btn cr-mail-btn-primary" ${state.replySending ? "disabled" : ""}>${icon("send", 15)}<span>${state.replySending ? esc(t("mail_sending", "Sending…")) : esc(t("mail_send", "Send"))}</span></button>
+                </div>
+            </form>
+        `;
+        const thread = reader.querySelector("#cr-mail-thread");
+        if (thread) {
+            // New conversation (or a reply that landed at the bottom) opens on the
+            // newest message; starring or re-rendering a long thread must not
+            // throw the reader back down to it.
+            if (previousScroll === null || wasAtBottom) thread.scrollTop = thread.scrollHeight;
+            else thread.scrollTop = previousScroll;
+        }
+        fitCourseHints(reader);
+        state.readerConvId = conv.id;
+        bindReader(reader, conv);
+        if (replyHadFocus) {
+            const nextReply = reader.querySelector("#cr-mail-reply-text");
+            if (nextReply) {
+                nextReply.focus();
+                if (replySelection) {
+                    const start = Math.min(replySelection[0], nextReply.value.length);
+                    const end = Math.min(replySelection[1], nextReply.value.length);
+                    try { nextReply.setSelectionRange(start, end); } catch (_) { /* type mismatch */ }
+                }
+            }
+        }
+    }
+
+    function bindReader(reader, conv) {
+        const textarea = reader.querySelector("#cr-mail-reply-text");
+        if (textarea) {
+            textarea.addEventListener("input", () => {
+                state.lastReply = textarea.value;
+                state.replyDrafts[conv.id] = textarea.value;
+                if (!textarea.value) delete state.replyDrafts[conv.id];
+            });
+            textarea.addEventListener("keydown", (e) => {
+                if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+                    e.preventDefault();
+                    sendReply(conv.id, textarea.value);
+                }
+            });
+        }
+        const form = reader.querySelector("#cr-mail-reply-form");
+        if (form) {
+            form.addEventListener("submit", (e) => {
+                e.preventDefault();
+                sendReply(conv.id, textarea ? textarea.value : state.lastReply);
+            });
+        }
+        if (state.mobileReader) {
+            const back = reader.querySelector(".cr-mail-back-list");
+            if (back) back.tabIndex = 0;
+        }
+    }
+
+    function messageHtml(msg, conv) {
+        if (msg.generated) {
+            return `<div class="cr-mail-msg is-generated"><span>${sanitizeMessageHtml(msg.body)}</span></div>`;
+        }
+        const mine = messageIsMine(msg);
+        const author = messageAuthorName(msg, conv);
+        const authorContext = conv.context_name || t("mail_direct_message", "Direct message");
+        const forwarded = Array.isArray(msg.forwarded_messages) ? msg.forwarded_messages : [];
+        const attachments = Array.isArray(msg.attachments) ? msg.attachments : [];
+        return `
+            <article class="cr-mail-msg${mine ? " is-me" : ""}">
+                ${avatarHtml(author, messageAuthorAvatar(msg, conv))}
+                <div class="cr-mail-msg-content">
+                    <div class="cr-mail-msg-head">
+                        <div class="cr-mail-msg-head-line">
+                            <span class="cr-mail-msg-author">${esc(author)}</span>
+                            ${mine ? `<span class="cr-mail-msg-you">${esc(t("mail_you", "You"))}</span>` : ""}
+                            <time datetime="${esc(msg.created_at || "")}" title="${esc(fullTime(msg.created_at))}">${esc(formatMessageTime(msg.created_at))}</time>
+                        </div>
+                        <div class="cr-mail-msg-author-context">${esc(authorContext)}</div>
+                    </div>
+                    <div class="cr-mail-msg-body">${sanitizeMessageHtml(msg.body)}</div>
+                    ${forwarded.map((forward) => `
+                        <div class="cr-mail-forward">
+                            <div class="cr-mail-forward-head">${esc(t("mail_forwarded", "Forwarded message"))} · ${esc(messageAuthorName(forward, conv))} · ${esc(listTime(forward.created_at))}</div>
+                            <div class="cr-mail-msg-body">${sanitizeMessageHtml(forward.body)}</div>
+                        </div>`).join("")}
+                    ${attachments.length ? `
+                        <div class="cr-mail-attachments">
+                            ${attachments.map((att) => attachmentHtml(att)).join("")}
+                        </div>` : ""}
+                    ${mediaCommentHtml(msg.media_comment)}
+                </div>
+            </article>`;
+    }
+
+    function attachmentUrl(att) {
+        if (!att) return "";
+        if (att.url) {
+            const safe = safeUrl(att.url, false);
+            if (safe) {
+                try {
+                    const resolved = new URL(safe, location.origin);
+                    if (resolved.protocol === "http:" || resolved.protocol === "https:") return resolved.href;
+                } catch (_) { /* fall through to the id path */ }
+            }
+        }
+        if (att.id) return domain() + "/files/" + encodeURIComponent(att.id) + "/download?download_frd=1";
+        return "";
+    }
+
+    function mediaCommentHtml(media) {
+        if (!media) return "";
+        const url = attachmentUrl(media);
+        if (!url) return "";
+        const rawType = String(media.media_type || media["content-type"] || media.content_type || "").toLowerCase();
+        const label = media.display_name || t("mail_media", "Media comment");
+        if (rawType.includes("audio")) {
+            return `<div class="cr-mail-media"><audio controls preload="none" src="${esc(url)}"></audio><span>${esc(label)}</span></div>`;
+        }
+        if (rawType.includes("video")) {
+            return `<div class="cr-mail-media"><video controls preload="metadata" src="${esc(url)}"></video><span>${esc(label)}</span></div>`;
+        }
+        return `<div class="cr-mail-media"><a class="cr-mail-attachment" href="${esc(url)}" target="_blank" rel="noopener noreferrer"><span class="cr-mail-attachment-icon">${icon("paperclip", 15)}</span><span class="cr-mail-attachment-name">${esc(label)}</span></a></div>`;
+    }
+
+    function attachmentHtml(att) {
+        const name = att.display_name || att.filename || t("mail_attachment", "Attachment");
+        const url = attachmentUrl(att);
+        const size = Number(att.size);
+        const sizeLabel = Number.isFinite(size) && size > 0
+            ? (size > 1048576 ? (size / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(size / 1024)) + " KB")
+            : "";
+        const content = `<span class="cr-mail-attachment-icon">${icon("paperclip", 15)}</span>
+            <span class="cr-mail-attachment-name">${esc(name)}</span>
+            ${sizeLabel ? `<span class="cr-mail-attachment-size">${esc(sizeLabel)}</span>` : ""}`;
+        if (!url) return `<span class="cr-mail-attachment is-disabled">${content}</span>`;
+        return `<a class="cr-mail-attachment" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${content}</a>`;
+    }
+
+    async function openConversationById(id, initial) {
+        const convId = Number(id);
+        if (!convId) return;
+        state.openId = convId;
+        state.mobileReader = true;
+        if (state.readerConvId !== convId) state.readerConvId = null;
+        state.confirmDelete = null;
+        state.detailError = "";
+        state.lastReply = state.replyDrafts[convId] || "";
+        if (!state.detail || Number(state.detail.id) !== convId) {
+            state.replyRecipients = [];
+            state.replyQuery = "";
+            state.replyResults = [];
+            state.replySearching = false;
+            clearTimeout(replyRecipientTimer);
+            replyRecipientGen++;
+        }
+        state.detailLoading = true;
+        const sameDetail = state.detail && Number(state.detail.id) === convId;
+        if (!sameDetail) state.detail = null;
+        const gen = ++state.detailGen;
+        await ensureSelfId();
+        if (gen !== state.detailGen) return;
+        if (!sameDetail) {
+            const cached = await readMailCache("detail_" + convId);
+            if (gen !== state.detailGen) return;
+            if (cached && cached.data && Number(cached.data.id) === convId) {
+                state.detail = cached.data;
+                state.detailLoading = false;
+                if (!state.replyRecipients.length) state.replyRecipients = defaultReplyRecipients(state.detail);
+            }
+        }
+        renderList();
+        renderReader();
+        try {
+            const params = new URLSearchParams({ auto_mark_as_read: "true" });
+            params.append("include[]", "participant_avatars");
+                const detail = await getJson(domain() + "/api/v1/conversations/" + convId + "?" + params.toString());
+            if (gen !== state.detailGen) return;
+            state.detail = detail;
+            if (!state.replyRecipients.length) state.replyRecipients = defaultReplyRecipients(detail);
+            writeMailCache("detail_" + convId, detail);
+            const row = state.list.find((conv) => Number(conv.id) === convId);
+            if (row) {
+                const wasUnread = isUnread(row);
+                row.workflow_state = "read";
+                if (wasUnread && state.unreadCount !== null) {
+                    state.unreadCount = Math.max(0, Number(state.unreadCount) - 1);
+                }
+            }
+            detail.workflow_state = detail.workflow_state === "unread" ? "read" : detail.workflow_state;
+            // The row preview can change while reading a conversation another person
+            // just replied to; fold the fresh counters back into the list.
+            if (row) {
+                row.message_count = detail.message_count;
+                row.last_message = detail.last_message;
+                row.last_message_at = detail.last_message_at;
+                row.starred = detail.starred;
+            }
+            if (state.folder === "unread") loadFolder("unread", { silent: true, keepFilters: true });
+        } catch (error) {
+            if (gen !== state.detailGen) return;
+            state.detailError = (error && error.message) || String(error);
+        } finally {
+            if (gen === state.detailGen) {
+                state.detailLoading = false;
+                renderRail();
+                renderList();
+                renderReader();
+            }
+        }
+    }
+
+    async function loadConversation(id, options) {
+        const silent = !!(options && options.silent);
+        if (!silent) return openConversationById(id, true);
+        try {
+            const params = new URLSearchParams({ auto_mark_as_read: "true" });
+            params.append("include[]", "participant_avatars");
+            const detail = await getJson(domain() + "/api/v1/conversations/" + id + "?" + params.toString());
+            if (state.openId === Number(id)) {
+                state.detail = detail;
+                if (!state.replyRecipients.length) state.replyRecipients = defaultReplyRecipients(detail);
+                writeMailCache("detail_" + id, detail);
+                renderReader();
+            }
+        } catch (_) { /* the visible copy is still usable */ }
+    }
+
+
+    // ---------------------------------------------------------------------
+    // Writes: star, archive, read state, delete, reply
+    // ---------------------------------------------------------------------
+    function rowFor(id) {
+        return state.list.find((conv) => Number(conv.id) === Number(id)) || null;
+    }
+
+    function detailFor(id) {
+        return (state.detail && Number(state.detail.id) === Number(id)) ? state.detail : null;
+    }
+
+    function applyLocal(id, patch) {
+        const row = rowFor(id);
+        const detail = detailFor(id);
+        if (row) Object.assign(row, patch);
+        if (detail) Object.assign(detail, patch);
+    }
+
+    async function putConversation(id, pairs) {
+        return postForm("/api/v1/conversations/" + id, pairs, "PUT");
+    }
+
+    async function toggleStar(id) {
+        const conv = detailFor(id) || rowFor(id);
+        if (!conv) return;
+        const next = !conv.starred;
+        applyLocal(id, { starred: next });
+        renderList();
+        renderReader();
+        try {
+            await putConversation(id, [["conversation[starred]", next ? "true" : "false"]]);
+            if (state.folder === "starred") loadFolder("starred", { silent: true, keepFilters: true });
+        } catch (error) {
+            applyLocal(id, { starred: !next });
+            renderList();
+            renderReader();
+            showToast((error && error.message) || t("mail_action_failed", "That didn't work. Try again."), "error");
+        }
+    }
+
+    async function setWorkflow(id, workflow, options) {
+        const row = rowFor(id);
+        const detail = detailFor(id);
+        const previous = (detail && detail.workflow_state) || (row && row.workflow_state) || "read";
+        const wasUnread = previous === "unread";
+        const nowUnread = workflow === "unread";
+        applyLocal(id, { workflow_state: workflow });
+        if (wasUnread !== nowUnread && state.unreadCount !== null) {
+            state.unreadCount = Math.max(0, Number(state.unreadCount) + (nowUnread ? 1 : -1));
+        }
+        renderRail();
+        renderList();
+        renderReader();
+        try {
+            await putConversation(id, [["conversation[workflow_state]", workflow]]);
+            if (!(options && options.quiet)) {
+                if (workflow === "archived") showToast(t("mail_archived", "Conversation archived"));
+                else if (workflow === "unread") showToast(t("mail_marked_unread", "Marked as unread"));
+            }
+            const leaving = (workflow === "archived" && state.folder !== "archived") ||
+                (workflow === "read" && (state.folder === "unread" || state.folder === "archived"));
+            if (leaving && state.openId === Number(id)) {
+                state.openId = null;
+                state.detail = null;
+                state.mobileReader = false;
+            }
+            if (leaving) {
+                loadFolder(state.folder, { silent: true, keepFilters: true });
+            } else {
+                // Don't refetch right away: Canvas can still report the old
+                // workflow state for a moment and wipe the new unread dot.
+                writeMailCache("list_" + state.folder, state.list, { hasMore: state.listHasMore });
+            }
+            renderList();
+            renderReader();
+        } catch (error) {
+            applyLocal(id, { workflow_state: previous });
+            if (wasUnread !== nowUnread && state.unreadCount !== null) {
+                state.unreadCount = Math.max(0, Number(state.unreadCount) + (wasUnread ? 1 : -1));
+            }
+            renderRail();
+            renderList();
+            renderReader();
+            showToast((error && error.message) || t("mail_action_failed", "That didn't work. Try again."), "error");
+        }
+    }
+
+    function toggleRead(id) {
+        const conv = detailFor(id) || rowFor(id);
+        if (!conv) return;
+        setWorkflow(id, isUnread(conv) ? "read" : "unread");
+    }
+
+    async function deleteConversation(id) {
+        state.confirmDelete = null;
+        const row = rowFor(id);
+        try {
+            const response = await pageFetch(domain() + "/api/v1/conversations/" + id, {
+                method: "DELETE",
+                headers: {
+                    accept: "application/json",
+                    "X-CSRF-Token": csrfToken(),
+                    "X-Requested-With": "XMLHttpRequest",
+                },
+            });
+            if (!response.ok) throw new Error(await errorMessage(response));
+            // The list may have been replaced by a background refresh while the
+            // DELETE was in flight, so match by id instead of a saved index.
+            state.list = state.list.filter((conv) => Number(conv.id) !== Number(id));
+            removeMailCache("detail_" + id);
+            if (state.openId === Number(id)) {
+                state.openId = null;
+                state.detail = null;
+                state.mobileReader = false;
+            }
+            if (row && isUnread(row) && state.unreadCount !== null) {
+                state.unreadCount = Math.max(0, Number(state.unreadCount) - 1);
+            }
+            renderRail();
+            renderList();
+            renderReader();
+            showToast(t("mail_deleted", "Conversation deleted"));
+            loadUnreadCount();
+            loadFolder(state.folder, { silent: true, keepFilters: true });
+        } catch (error) {
+            showToast((error && error.message) || t("mail_action_failed", "That didn't work. Try again."), "error");
+        }
+    }
+
+    function textToHtml(text) {
+        return esc(String(text || "").trim()).replace(/\r?\n/g, "<br>");
+    }
+
+    async function sendReply(id, text) {
+        const body = String(text || "").trim();
+        if (!body || state.replySending) return;
+        if (!state.replyRecipients.length) {
+            showToast(t("mail_need_recipient", "Add at least one recipient."), "error");
+            return;
+        }
+        state.replySending = true;
+        renderReader();
+        const pairs = [["body", textToHtml(body)]];
+        state.replyRecipients.forEach((recipient) => pairs.push(["recipients[]", recipient.id]));
+        try {
+            await postForm("/api/v1/conversations/" + id + "/add_message", pairs);
+            state.lastReply = "";
+            delete state.replyDrafts[id];
+            state.replyRecipients = [];
+            state.replyQuery = "";
+            state.replyResults = [];
+            state.replySearching = false;
+            state.replySending = false;
+            showToast(t("mail_reply_sent", "Reply sent"));
+            await loadConversation(id, { silent: true });
+            loadFolder(state.folder, { silent: true, keepFilters: true });
+            loadUnreadCount();
+            renderReader();
+        } catch (error) {
+            state.replySending = false;
+            renderReader();
+            showToast((error && error.message) || t("mail_action_failed", "That didn't work. Try again."), "error");
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Compose
+    // ---------------------------------------------------------------------
+    let recipientGen = 0;
+
+    function openCompose() {
+        state.railOpen = false;
+        if (root) root.classList.remove("cr-mail-rail-open");
+        recipientGen++;
+        clearTimeout(recipientTimer);
+        state.compose = {
+            mode: "new",
+            lockedContextName: "",
+            recipients: [],
+            subject: "",
+            body: "",
+            contextCode: "",
+            individual: false,
+            attachments: [],
+            query: "",
+            results: [],
+            searching: false,
+            sending: false,
+            confirmClose: false,
+            error: "",
+        };
+        renderCompose();
+        focusComposeInput();
+        loadActiveContexts();
+        loadCourseDirectory();
+        loadCourseColors();
+    }
+
+    function openForward(conv) {
+        if (!conv) return;
+        state.railOpen = false;
+        if (root) root.classList.remove("cr-mail-rail-open");
+        recipientGen++;
+        clearTimeout(recipientTimer);
+        state.compose = {
+            mode: "forward",
+            lockedContextName: conv.context_name || t("mail_direct_message", "Direct message"),
+            recipients: [],
+            subject: conv.subject || t("mail_no_subject", "(no subject)"),
+            body: "",
+            contextCode: conv.context_code || "",
+            individual: false,
+            attachments: [],
+            query: "",
+            results: [],
+            searching: false,
+            sending: false,
+            confirmClose: false,
+            error: "",
+        };
+        renderCompose();
+        focusComposeInput();
+        loadCourseDirectory();
+        loadCourseColors();
+    }
+
+    function closeCompose() {
+        const compose = state.compose;
+        if (!compose) return;
+        // A draft with text is too easy to lose with one stray Escape. Forwarded
+        // subjects are pre-filled and locked, so they do not count as a draft.
+        const isForward = compose.mode === "forward";
+        const hasDraft = compose.body.trim() || compose.attachments.length || compose.recipients.length
+            || (!isForward && compose.subject.trim());
+        if (!compose.confirmClose && hasDraft) {
+            compose.confirmClose = true;
+            renderCompose();
+            return;
+        }
+        state.compose = null;
+        recipientGen++;
+        clearTimeout(recipientTimer);
+        renderCompose();
+    }
+
+    function focusComposeInput() {
+        requestAnimationFrame(() => {
+            const input = root && root.querySelector("#cr-mail-to");
+            if (input) input.focus();
+        });
+    }
+
+    function suggestionHintInfo(result) {
+        if (!result) return { text: "", fallback: "", title: "", courses: false };
+        if (result.type === "user" || result.full_name) {
+            const ids = result.common_courses ? Object.keys(result.common_courses) : [];
+            if (!ids.length) {
+                const person = t("mail_person", "Person");
+                return { text: person, fallback: person, title: person, courses: false };
+            }
+            const names = ids.map((id) => state.courseNameById[String(id)]).filter(Boolean);
+            const fallback = ids.length === 1
+                ? t("mail_shared_class_count", "1 shared class")
+                : t("mail_shared_classes_count", "{{N}} shared classes").replace("{{N}}", String(ids.length));
+            if (names.length !== ids.length) {
+                return { text: fallback, fallback, title: fallback, courses: false };
+            }
+            return { text: names.join(", "), fallback, title: names.join(", "), courses: true };
+        }
+        if (result.user_count) {
+            const text = t("mail_recipients_count", "{{N}} people").replace("{{N}}", String(result.user_count));
+            return { text, fallback: text, title: text, courses: false };
+        }
+        const text = result.type === "group" ? t("mail_group", "Group") : t("mail_course", "Course");
+        return { text, fallback: text, title: text, courses: false };
+    }
+
+    function suggestionHint(result) {
+        return suggestionHintInfo(result).text;
+    }
+
+    function fitCourseHints(scope) {
+        const host = scope || root;
+        if (!host) return;
+        host.querySelectorAll(".cr-mail-suggest-hint[data-course-fallback]").forEach((el) => {
+            if (el.scrollWidth > el.clientWidth + 1) el.textContent = el.dataset.courseFallback;
+        });
+    }
+
+    function safeCourseColor(value) {
+        return /^#[0-9a-f]{3,8}$/i.test(String(value || "")) ? String(value) : "";
+    }
+
+    function courseColorForCode(code) {
+        if (!state.showCourseColors || !code) return "";
+        return safeCourseColor(state.courseColors[String(code)]);
+    }
+
+    async function loadCourseColors() {
+        if (state.courseColorsLoaded) return;
+        try {
+            const data = await getJson(domain() + "/api/v1/users/self/colors");
+            state.courseColors = (data && data.custom_colors) || {};
+        } catch (_) { state.courseColors = {}; }
+        state.courseColorsLoaded = true;
+        renderRail();
+        updateComposeContextOptions();
+    }
+
+    async function loadCourseDirectory() {
+        if (state.courseDirectoryLoaded || state.courseDirectoryLoading) return;
+        state.courseDirectoryLoading = true;
+        try {
+            const result = await fetchPages(domain() + "/api/v1/courses?per_page=100", 3);
+            result.items.forEach((course) => {
+                if (course && course.id && course.name) state.courseNameById[String(course.id)] = course.name;
+            });
+        } catch (_) { /* hints fall back to the shared-class count */ }
+        state.courseDirectoryLoading = false;
+        state.courseDirectoryLoaded = true;
+        updateSuggestionsOnly();
+        updateReplySuggestionsOnly();
+    }
+
+    function formatFileSize(bytes) {
+        const size = Number(bytes);
+        if (!Number.isFinite(size) || size <= 0) return "";
+        if (size >= 1048576) return (size / 1048576).toFixed(size >= 10485760 ? 0 : 1) + " MB";
+        return Math.max(1, Math.round(size / 1024)) + " KB";
+    }
+
+    function composeContextOptions(selected) {
+        const options = [`<option value="">${esc(t("mail_no_course", "No course / direct message"))}</option>`];
+        if (state.activeCourseList.length) {
+            options.push(`<optgroup label="${esc(t("mail_courses", "Courses"))}">`);
+            state.activeCourseList.forEach((course) => {
+                const color = courseColorForCode(course.id);
+                options.push(`<option value="${esc(course.id)}"${course.id === selected ? " selected" : ""}${color ? ` style="color:${esc(color)} !important"` : ""}>${esc(course.name)}</option>`);
+            });
+            options.push("</optgroup>");
+        }
+        if (state.activeGroupList.length) {
+            options.push(`<optgroup label="${esc(t("mail_groups", "Groups"))}">`);
+            state.activeGroupList.forEach((group) => {
+                const color = courseColorForCode(group.id);
+                options.push(`<option value="${esc(group.id)}"${group.id === selected ? " selected" : ""}${color ? ` style="color:${esc(color)} !important"` : ""}>${esc(group.name)}</option>`);
+            });
+            options.push("</optgroup>");
+        }
+        if (!state.activeCourseList.length && !state.activeGroupList.length && state.activeContextsLoading) {
+            options.push(`<option value="" disabled>${esc(t("mail_loading_courses", "Loading courses…"))}</option>`);
+        }
+        return options.join("");
+    }
+
+    function updateComposeContextOptions() {
+        if (!root || !state.compose) return;
+        const select = root.querySelector("#cr-mail-context");
+        if (!select) return;
+        const value = state.compose.contextCode || "";
+        select.innerHTML = composeContextOptions(value);
+        const exists = Array.from(select.options).some((option) => option.value === value);
+        if (value && !exists) state.compose.contextCode = "";
+        select.value = state.compose.contextCode;
+        const dot = root.querySelector("#cr-mail-context-dot");
+        if (dot) {
+            const color = courseColorForCode(state.compose.contextCode);
+            if (color) dot.style.setProperty("--cr-mail-context-color", color);
+            else dot.style.removeProperty("--cr-mail-context-color");
+        }
+    }
+
+    function recipientChipHtml(recipient, index, action) {
+        const name = recipient.name || recipient.full_name || String(recipient.id);
+        const chipAction = typeof action === "string" ? action : "remove-recipient";
+        return `
+            <span class="cr-mail-recipient-chip">
+                ${avatarHtml(name, recipient.avatar_url, "is-chip")}
+                <span class="cr-mail-recipient-chip-name">${esc(name)}</span>
+                <button type="button" data-action="${chipAction}" data-index="${index}" title="${esc(t("mail_remove", "Remove"))}" aria-label="${esc(t("mail_remove", "Remove"))}">${icon("close", 15)}</button>
+            </span>`;
+    }
+
+    function attachmentChipHtml(att, index) {
+        const status = att.status || "done";
+        const size = formatFileSize(att.size);
+        return `
+            <span class="cr-mail-attachment-chip${status === "error" ? " is-error" : ""}">
+                ${icon("paperclip", 14)}
+                <span class="cr-mail-attachment-chip-name">${esc(att.name)}</span>
+                ${size ? `<span class="cr-mail-attachment-chip-size">${esc(size)}</span>` : ""}
+                ${status === "uploading" ? `<span class="cr-mail-attachment-chip-status">${esc(t("mail_uploading", "Uploading…"))}</span>` : ""}
+                ${status === "error" ? `<span class="cr-mail-attachment-chip-status">${esc(att.error || t("mail_upload_failed", "Upload failed"))}</span>` : ""}
+                <button type="button" data-action="remove-attachment" data-index="${index}" title="${esc(t("mail_remove", "Remove"))}" aria-label="${esc(t("mail_remove", "Remove"))}">${icon("close", 14)}</button>
+            </span>`;
+    }
+
+    function attachmentListHtml(compose) {
+        if (!compose.attachments.length) return "";
+        return compose.attachments.map(attachmentChipHtml).join("");
+    }
+
+    function suggestionItemHtml(result, index) {
+        const name = personName(result) || result.name || String(result.id);
+        const hint = suggestionHintInfo(result);
+        return `
+            <button type="button" class="cr-mail-suggest-item" role="option" data-action="add-recipient" data-index="${index}">
+                ${avatarHtml(name, result.avatar_url, "is-small")}
+                <span class="cr-mail-suggest-main">
+                    <span class="cr-mail-suggest-name">${esc(name)}</span>
+                    <span class="cr-mail-suggest-hint"${hint.courses ? ` data-course-fallback="${esc(hint.fallback)}" title="${esc(hint.title)}"` : ""}>${esc(hint.text)}</span>
+                </span>
+            </button>`;
+    }
+
+    function suggestionEmptyText(compose) {
+        if (compose.searching) return t("mail_searching", "Searching…");
+        if (compose.query) return t("mail_no_people", "No matching people or courses");
+        return "";
+    }
+
+    function replySuggestionItemHtml(result, index) {
+        const name = personName(result) || result.name || String(result.id);
+        const hint = suggestionHintInfo(result);
+        return `
+            <button type="button" class="cr-mail-suggest-item" role="option" data-action="add-reply-recipient" data-index="${index}">
+                ${avatarHtml(name, result.avatar_url, "is-small")}
+                <span class="cr-mail-suggest-main">
+                    <span class="cr-mail-suggest-name">${esc(name)}</span>
+                    <span class="cr-mail-suggest-hint"${hint.courses ? ` data-course-fallback="${esc(hint.fallback)}" title="${esc(hint.title)}"` : ""}>${esc(hint.text)}</span>
+                </span>
+            </button>`;
+    }
+
+    function replySuggestionsHtml() {
+        if (state.replyResults.length) {
+            return `<div class="cr-mail-suggest" id="cr-mail-reply-suggest" role="listbox">${state.replyResults.map(replySuggestionItemHtml).join("")}</div>`;
+        }
+        if (state.replySearching) {
+            return `<div class="cr-mail-suggest is-empty" id="cr-mail-reply-suggest">${esc(t("mail_searching", "Searching…"))}</div>`;
+        }
+        if (state.replyQuery.trim()) {
+            return `<div class="cr-mail-suggest is-empty" id="cr-mail-reply-suggest">${esc(t("mail_no_people", "No matching people or courses"))}</div>`;
+        }
+        return `<div class="cr-mail-suggest is-empty" id="cr-mail-reply-suggest" hidden></div>`;
+    }
+
+    function updateReplySuggestionsOnly() {
+        const container = root && root.querySelector("#cr-mail-reply-suggest");
+        if (!container) return;
+        if (state.replyResults.length) {
+            container.hidden = false;
+            container.classList.remove("is-empty");
+            container.innerHTML = state.replyResults.map(replySuggestionItemHtml).join("");
+            fitCourseHints(container);
+            container.scrollTop = 0;
+            return;
+        }
+        container.classList.add("is-empty");
+        container.innerHTML = state.replySearching
+            ? esc(t("mail_searching", "Searching…"))
+            : esc(state.replyQuery.trim() ? t("mail_no_people", "No matching people or courses") : "");
+        container.hidden = !state.replySearching && !state.replyQuery.trim();
+    }
+
+    async function searchReplyRecipients(query) {
+        const detail = state.detail;
+        if (!detail) return;
+        const gen = ++replyRecipientGen;
+        state.replySearching = true;
+        updateReplySuggestionsOnly();
+        const params = new URLSearchParams({ search: query, per_page: "20" });
+        params.append("permissions[]", "send_messages");
+        if (/^(course|group)_/.test(String(detail.context_code || ""))) params.set("context", detail.context_code);
+        let results = null;
+        try {
+            results = await getJson(domain() + "/api/v1/search/recipients?" + params.toString());
+        } catch (_) {
+            try {
+                results = await getJson(domain() + "/api/v1/conversations/find_recipients?" + params.toString());
+            } catch (error) {
+                if (gen !== replyRecipientGen) return;
+                state.replySearching = false;
+                state.replyResults = [];
+                updateReplySuggestionsOnly();
+                showToast((error && error.message) || t("mail_recipient_search_failed", "Couldn't search for recipients."), "error");
+                return;
+            }
+        }
+        if (gen !== replyRecipientGen) return;
+        state.replyResults = (Array.isArray(results) ? results : [])
+            .filter((result) => result && (result.type === "user" || result.full_name));
+        state.replySearching = false;
+        updateReplySuggestionsOnly();
+    }
+
+    function addReplyRecipient(result) {
+        if (!result || result.id === undefined || result.id === null) return;
+        if (!state.replyRecipients.some((recipient) => String(recipient.id) === String(result.id))) {
+            state.replyRecipients.push(recipientFromPerson(result));
+        }
+        state.replyQuery = "";
+        state.replyResults = [];
+        state.replySearching = false;
+        replyRecipientGen++;
+        clearTimeout(replyRecipientTimer);
+        renderReader();
+        focusReplyToInput();
+    }
+
+    function focusReplyToInput() {
+        requestAnimationFrame(() => {
+            const input = root && root.querySelector("#cr-mail-reply-to");
+            if (input) input.focus();
+        });
+    }
+
+    function updateComposeAttachments() {
+        const compose = state.compose;
+        if (!root || !compose) return;
+        const host = root.querySelector("#cr-mail-attachments");
+        if (host) host.innerHTML = attachmentListHtml(compose);
+        const uploading = compose.attachments.some((att) => att.status === "uploading");
+        const send = root.querySelector('[data-action="compose-send"]');
+        if (send) {
+            send.disabled = compose.sending || uploading;
+            const label = send.querySelector("span");
+            if (label) label.textContent = compose.sending
+                ? t("mail_sending", "Sending…")
+                : uploading ? t("mail_uploading", "Uploading…") : t("mail_send", "Send");
+        }
+    }
+
+    function renderCompose() {
+        if (!root) return;
+        const host = root.querySelector("#cr-mail-modal-host");
+        if (!host) return;
+        const compose = state.compose;
+        if (!compose) {
+            host.innerHTML = "";
+            return;
+        }
+        const chips = compose.recipients.map((recipient, index) => recipientChipHtml(recipient, index)).join("");
+        const attachments = attachmentListHtml(compose);
+        const emptySuggestion = suggestionEmptyText(compose);
+        const results = compose.results.length
+            ? `<div class="cr-mail-suggest" id="cr-mail-suggest" role="listbox">${compose.results.map(suggestionItemHtml).join("")}</div>`
+            : `<div class="cr-mail-suggest is-empty" id="cr-mail-suggest"${emptySuggestion ? "" : " hidden"}>${esc(emptySuggestion)}</div>`;
+        const uploading = compose.attachments.some((att) => att.status === "uploading");
+        const contextColor = courseColorForCode(compose.contextCode);
+        const isForward = compose.mode === "forward";
+        const dialogTitle = isForward ? t("mail_forward_message", "Forward message") : t("mail_new_message", "New message");
+        const sendLabel = isForward ? t("mail_forward", "Forward") : t("mail_send", "Send");
+        const scopedContext = /^(course|group)_/.test(String(compose.contextCode || ""));
+        const toPlaceholder = scopedContext
+            ? t("mail_to_placeholder_context", "Search people in this course or group")
+            : compose.recipients.length
+                ? t("mail_add_recipient_placeholder", "Add another recipient")
+                : t("mail_to_placeholder", "Name, course, or group");
+        const individual = compose.recipients.length > 1
+            ? `<label class="cr-mail-checkbox cr-mail-individual-toggle">
+                   <input type="checkbox" id="cr-mail-individual" ${compose.individual ? "checked" : ""}>
+                   <span>${esc(t("mail_send_individual", "Send an individual message to each recipient"))}</span>
+               </label>`
+            : `<span class="cr-mail-checkbox-spacer"></span>`;
+
+        host.innerHTML = `
+            <div class="cr-mail-modal-backdrop" data-action="compose-backdrop">
+                <div class="cr-mail-modal" role="dialog" aria-modal="true" aria-label="${esc(t("mail_new_message", "New message"))}">
+                    <div class="cr-mail-modal-head">
+                        <h2>${esc(dialogTitle)}</h2>
+                        ${compose.confirmClose ? `
+                            <div class="cr-mail-form-error cr-mail-discard cr-mail-discard-inline" role="alert">
+                                <span>${esc(t("mail_discard_draft", "Discard this draft?"))}</span>
+                                <span class="cr-mail-discard-buttons">
+                                    <button type="button" class="cr-mail-btn" data-action="compose-keep">${esc(t("mail_keep_editing", "Keep editing"))}</button>
+                                    <button type="button" class="cr-mail-btn cr-mail-btn-danger" data-action="compose-discard">${esc(t("mail_discard", "Discard"))}</button>
+                                </span>
+                            </div>` : ""}
+                        <button type="button" class="cr-mail-icon-btn" data-action="compose-close" title="${esc(t("mail_close", "Close"))}" aria-label="${esc(t("mail_close", "Close"))}">${icon("close", 17)}</button>
+                    </div>
+                    ${isForward ? `
+                        <div class="cr-mail-field cr-mail-locked-field">
+                            <span class="cr-mail-field-label">${esc(t("mail_course_or_group", "Course or group"))}</span>
+                            <div class="cr-mail-locked-value">
+                                <span class="cr-mail-context-color-dot" aria-hidden="true"${contextColor ? ` style="--cr-mail-context-color:${esc(contextColor)}"` : ""}></span>
+                                <span>${esc(compose.lockedContextName)}</span>
+                            </div>
+                        </div>` : `
+                        <label class="cr-mail-field cr-mail-context-field">
+                            <span class="cr-mail-field-label">${esc(t("mail_course_or_group", "Course or group"))}</span>
+                            <div class="cr-mail-context-select-row">
+                                <span class="cr-mail-context-color-dot" id="cr-mail-context-dot" aria-hidden="true"${contextColor ? ` style="--cr-mail-context-color:${esc(contextColor)}"` : ""}></span>
+                                <select id="cr-mail-context" class="cr-mail-select">${composeContextOptions(compose.contextCode)}</select>
+                            </div>
+                        </label>`}
+                    <div class="cr-mail-field cr-mail-to-field">
+                        <span class="cr-mail-field-label">${esc(t("mail_to", "To"))}</span>
+                        ${chips ? `<div class="cr-mail-recipient-chips">${chips}</div>` : ""}
+                        <div class="cr-mail-recipient-search">
+                            <input id="cr-mail-to" type="text" autocomplete="off" spellcheck="false" placeholder="${esc(toPlaceholder)}" value="${esc(compose.query)}">
+                            ${results}
+                        </div>
+                    </div>
+                    <label class="cr-mail-field cr-mail-subject-field">
+                        <span class="cr-mail-field-label">${esc(t("mail_subject", "Subject"))}</span>
+                        <input id="cr-mail-subject" type="text" autocomplete="off" placeholder="${esc(t("mail_subject_placeholder", "Subject"))}" value="${esc(compose.subject)}"${isForward ? " readonly" : ""}>
+                    </label>
+                    <label class="cr-mail-field cr-mail-body-field">
+                        <span class="cr-mail-field-label">${esc(t("mail_message", "Message"))}</span>
+                        <textarea id="cr-mail-body" rows="7" placeholder="${esc(t("mail_message_placeholder", "Write your message…"))}">${esc(compose.body)}</textarea>
+                    </label>
+                    ${isForward ? "" : `
+                    <div class="cr-mail-field cr-mail-attachment-field">
+                        <div class="cr-mail-attachment-head">
+                            <span class="cr-mail-field-label">${esc(t("mail_attachments", "Attachments"))}</span>
+                            <button type="button" class="cr-mail-attach-btn" id="cr-mail-attach-btn">
+                                ${icon("paperclip", 14)}<span>${esc(t("mail_attach_files", "Attach files"))}</span>
+                            </button>
+                            <input type="file" id="cr-mail-file-input" multiple hidden>
+                        </div>
+                        <div class="cr-mail-attachment-list" id="cr-mail-attachments">${attachments}</div>
+                    </div>`}
+                    ${compose.error ? `<div class="cr-mail-form-error" role="alert">${esc(compose.error)}</div>` : ""}
+                    <div class="cr-mail-modal-foot">
+                        ${individual}
+                        <div class="cr-mail-modal-buttons">
+                            <button type="button" class="cr-mail-btn" data-action="compose-close">${esc(t("mail_cancel", "Cancel"))}</button>
+                            <button type="button" class="cr-mail-btn cr-mail-btn-primary" data-action="compose-send" ${(compose.sending || uploading) ? "disabled" : ""}>${icon(isForward ? "forward" : "send", 15)}<span>${compose.sending ? esc(t("mail_sending", "Sending…")) : uploading ? esc(t("mail_uploading", "Uploading…")) : esc(sendLabel)}</span></button>
+                        </div>
+                    </div>
+                </div>
+            </div>`;
+        fitCourseHints(host);
+        bindCompose(host);
+    }
+
+    function bindCompose(host) {
+        const compose = state.compose;
+        if (!compose) return;
+        const input = host.querySelector("#cr-mail-to");
+        if (input) {
+            input.addEventListener("input", () => {
+                compose.query = input.value;
+                compose.searching = !!compose.query.trim();
+                compose.results = [];
+                updateSuggestionsOnly();
+                clearTimeout(recipientTimer);
+                if (!compose.query.trim()) {
+                    compose.searching = false;
+                    renderCompose();
+                    focusComposeInput();
+                    return;
+                }
+                recipientTimer = setTimeout(() => searchRecipients(compose.query), 260);
+            });
+            input.addEventListener("keydown", (event) => {
+                if (event.key === "Enter") {
+                    event.preventDefault();
+                    if (compose.results.length) addRecipient(compose.results[0]);
+                } else if (event.key === "Backspace" && !input.value && compose.recipients.length) {
+                    compose.recipients.pop();
+                    renderCompose();
+                    focusComposeInput();
+                }
+            });
+        }
+        const context = host.querySelector("#cr-mail-context");
+        if (context) {
+            context.addEventListener("change", () => {
+                if (context.value === compose.contextCode) return;
+                compose.contextCode = context.value;
+                compose.recipients = [];
+                compose.query = "";
+                compose.results = [];
+                compose.searching = false;
+                compose.error = "";
+                renderCompose();
+                focusComposeInput();
+            });
+        }
+        const subject = host.querySelector("#cr-mail-subject");
+        if (subject) subject.addEventListener("input", () => { compose.subject = subject.value; compose.confirmClose = false; });
+        const body = host.querySelector("#cr-mail-body");
+        if (body) {
+            body.addEventListener("input", () => { compose.body = body.value; compose.confirmClose = false; });
+            body.addEventListener("keydown", (event) => {
+                if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+                    event.preventDefault();
+                    sendCompose();
+                }
+            });
+        }
+        const individual = host.querySelector("#cr-mail-individual");
+        if (individual) individual.addEventListener("change", () => { compose.individual = individual.checked; });
+        const attach = host.querySelector("#cr-mail-attach-btn");
+        const fileInput = host.querySelector("#cr-mail-file-input");
+        if (attach && fileInput) {
+            attach.addEventListener("click", (event) => {
+                event.preventDefault();
+                fileInput.click();
+            });
+            fileInput.addEventListener("change", () => {
+                const files = Array.from(fileInput.files || []);
+                fileInput.value = "";
+                files.forEach((file) => uploadComposeFile(file));
+            });
+        }
+    }
+
+    function updateSuggestionsOnly() {
+        const container = root && root.querySelector("#cr-mail-suggest");
+        if (!container) return;
+        const compose = state.compose;
+        if (!compose) return;
+        if (!compose.results.length) {
+            const text = suggestionEmptyText(compose);
+            container.classList.add("is-empty");
+            container.innerHTML = esc(text);
+            container.hidden = !text;
+            return;
+        }
+        container.hidden = false;
+        container.classList.remove("is-empty");
+        container.innerHTML = compose.results.map(suggestionItemHtml).join("");
+        fitCourseHints(container);
+        // Never leave the list scrolled to the bottom: the first matches must be
+        // visible when a new query replaces a longer result set.
+        container.scrollTop = 0;
+    }
+
+    async function searchRecipients(query) {
+        const compose = state.compose;
+        if (!compose) return;
+        const gen = ++recipientGen;
+        const params = new URLSearchParams({ search: query, per_page: "20" });
+        params.append("permissions[]", "send_messages");
+        if (/^(course|group)_/.test(String(compose.contextCode || ""))) params.set("context", compose.contextCode);
+        let results = null;
+        try {
+            results = await getJson(domain() + "/api/v1/search/recipients?" + params.toString());
+        } catch (_) {
+            try {
+                results = await getJson(domain() + "/api/v1/conversations/find_recipients?" + params.toString());
+            } catch (error) {
+                if (gen !== recipientGen || !state.compose) return;
+                state.compose.searching = false;
+                state.compose.results = [];
+                state.compose.error = (error && error.message) || t("mail_recipient_search_failed", "Couldn't search for recipients.");
+                renderCompose();
+                focusComposeInput();
+                return;
+            }
+        }
+        if (gen !== recipientGen || !state.compose) return;
+        state.compose.results = Array.isArray(results) ? results : [];
+        state.compose.searching = false;
+        state.compose.error = "";
+        updateSuggestionsOnly();
+    }
+
+    function addRecipient(result) {
+        const compose = state.compose;
+        if (!compose || !result) return;
+        const id = result.id;
+        if (id === undefined || id === null) return;
+        if (!compose.recipients.some((recipient) => String(recipient.id) === String(id))) {
+            compose.recipients.push({
+                id,
+                name: personName(result) || result.name || String(id),
+                avatar_url: result.avatar_url || "",
+            });
+        }
+        compose.query = "";
+        compose.results = [];
+        compose.searching = false;
+        compose.error = "";
+        renderCompose();
+        focusComposeInput();
+    }
+
+    async function conversationAttachmentsFolderId() {
+        if (state.conversationFolderId !== undefined) return state.conversationFolderId;
+        try {
+            const folders = await getJson(domain() + "/api/v1/users/self/folders?per_page=100");
+            const folder = (Array.isArray(folders) ? folders : []).find((item) =>
+                /conversation attachments/i.test(String(item.name || item.full_name || "")));
+            state.conversationFolderId = folder ? folder.id : null;
+        } catch (_) {
+            state.conversationFolderId = null;
+        }
+        return state.conversationFolderId;
+    }
+
+    async function findUploadedAttachment(folderId, file) {
+        // The upload response normally gives us the file id through Location,
+        // but that header is not always CORS-readable. Fall back to the folder
+        // listing, polling briefly while Canvas finalizes the upload.
+        for (let attempt = 0; attempt < 5; attempt++) {
+            try {
+                const url = folderId
+                    ? domain() + "/api/v1/folders/" + encodeURIComponent(folderId) + "/files?per_page=100"
+                    : domain() + "/api/v1/users/self/files?per_page=100&sort=created_at&order=desc";
+                const files = await getJson(url);
+                const stem = file.name.includes(".")
+                    ? file.name.slice(0, file.name.lastIndexOf("."))
+                    : file.name;
+                const match = (Array.isArray(files) ? files : [])
+                    .filter((item) => item
+                        && Number(item.size) === Number(file.size)
+                        && (item.display_name === file.name || String(item.display_name || "").startsWith(stem + " (")))
+                    .sort((a, b) => Number(b.id) - Number(a.id))[0];
+                if (match && match.id) return match;
+            } catch (_) { /* retry */ }
+            await new Promise((resolve) => setTimeout(resolve, 450));
+        }
+        return null;
+    }
+
+    async function uploadComposeFile(file) {
+        const compose = state.compose;
+        if (!compose) return;
+        const entry = {
+            key: Date.now() + "-" + Math.random().toString(36).slice(2),
+            name: file.name,
+            size: file.size,
+            type: file.type || "",
+            status: "uploading",
+        };
+        compose.attachments.push(entry);
+        updateComposeAttachments();
+        try {
+            const folderId = await conversationAttachmentsFolderId();
+            const preflight = new FormData();
+            preflight.append("name", file.name);
+            preflight.append("size", String(file.size));
+            if (file.type) preflight.append("content_type", file.type);
+            preflight.append("on_duplicate", "rename");
+            if (folderId) preflight.append("parent_folder_id", String(folderId));
+            else preflight.append("parent_folder_path", "conversation attachments");
+
+            const preflightResponse = await pageFetch(domain() + "/api/v1/users/self/files", {
+                method: "POST",
+                headers: { accept: "application/json", "X-CSRF-Token": csrfToken() },
+                body: preflight,
+            });
+            if (!preflightResponse.ok) throw new Error(await errorMessage(preflightResponse));
+            const uploadInfo = await preflightResponse.json();
+            if (!uploadInfo || !uploadInfo.upload_url) {
+                throw new Error(t("mail_upload_failed", "Upload failed."));
+            }
+
+            const form = new FormData();
+            Object.entries(uploadInfo.upload_params || {}).forEach(([key, value]) => form.append(key, String(value)));
+            form.append("file", file, file.name);
+
+            const uploadUrl = new URL(uploadInfo.upload_url, location.href);
+            const sameOrigin = uploadUrl.origin === location.origin;
+            const uploadResponse = await fetch(uploadUrl.href, {
+                method: "POST",
+                body: form,
+                credentials: sameOrigin ? "include" : "omit",
+                headers: sameOrigin ? { "X-CSRF-Token": csrfToken() } : undefined,
+            });
+
+            let uploaded = null;
+            const finishAt = uploadResponse.headers.get("Location");
+            if (uploadResponse.status >= 300 && uploadResponse.status < 400 && finishAt) {
+                const confirm = await pageFetch(new URL(finishAt, domain()).href, { headers: { accept: "application/json" } });
+                if (confirm.ok) uploaded = await confirm.json().catch(() => null);
+            } else if (uploadResponse.status === 201) {
+                if (finishAt) {
+                    const confirm = await pageFetch(new URL(finishAt, domain()).href, { headers: { accept: "application/json" } });
+                    if (confirm.ok) uploaded = await confirm.json().catch(() => null);
+                }
+                if (!uploaded) uploaded = await uploadResponse.json().catch(() => null);
+            } else if (!uploadResponse.ok) {
+                throw new Error(await errorMessage(uploadResponse));
+            }
+            if (!uploaded || !uploaded.id) uploaded = await findUploadedAttachment(folderId, file);
+            if (!uploaded || !uploaded.id) throw new Error(t("mail_upload_failed", "Upload failed."));
+
+            entry.id = uploaded.id;
+            entry.name = uploaded.display_name || entry.name;
+            entry.size = uploaded.size || entry.size;
+            entry.url = uploaded.url || "";
+            entry.status = "done";
+        } catch (error) {
+            entry.status = "error";
+            entry.error = (error && error.message) || t("mail_upload_failed", "Upload failed.");
+        } finally {
+            updateComposeAttachments();
+        }
+    }
+
+    async function sendCompose() {
+        const compose = state.compose;
+        if (!compose || compose.sending) return;
+        if (!compose.recipients.length) {
+            compose.error = t("mail_need_recipient", "Add at least one recipient.");
+            renderCompose();
+            focusComposeInput();
+            return;
+        }
+        if (!compose.body.trim()) {
+            compose.error = t("mail_need_body", "Write a message before sending.");
+            renderCompose();
+            return;
+        }
+        if (compose.attachments.some((att) => att.status === "uploading")) {
+            compose.error = t("mail_wait_uploads", "Wait for the attachments to finish uploading.");
+            renderCompose();
+            return;
+        }
+        if (compose.attachments.some((att) => att.status === "error")) {
+            compose.error = t("mail_fix_upload", "Remove the failed attachment or try uploading it again.");
+            renderCompose();
+            return;
+        }
+        compose.sending = true;
+        compose.error = "";
+        const isForward = compose.mode === "forward";
+        renderCompose();
+        const pairs = [];
+        compose.recipients.forEach((recipient) => pairs.push(["recipients[]", recipient.id]));
+        pairs.push(["subject", compose.subject.trim()]);
+        pairs.push(["body", textToHtml(compose.body)]);
+        const hasContextRecipient = compose.recipients
+            .some((recipient) => /^(course|group)_/.test(String(recipient.id)));
+        if (compose.recipients.length > 1) {
+            if (compose.individual) {
+                // Canvas' "Send an individual message to each recipient" mode.
+                pairs.push(["group_conversation", "false"]);
+                pairs.push(["bulk_message", "true"]);
+            } else {
+                pairs.push(["group_conversation", "true"]);
+                if (hasContextRecipient) pairs.push(["bulk_message", "true"]);
+            }
+        }
+        if (/^(course|group)_/.test(String(compose.contextCode || ""))) pairs.push(["context_code", compose.contextCode]);
+        compose.attachments.forEach((att) => {
+            if (att.status === "done" && att.id) pairs.push(["attachment_ids[]", att.id]);
+        });
+        try {
+            const result = await postForm("/api/v1/conversations", pairs);
+            const created = Array.isArray(result) ? result[0] : result;
+            state.compose = null;
+            recipientGen++;
+            clearTimeout(recipientTimer);
+            renderCompose();
+            showToast(isForward ? t("mail_forwarded", "Message forwarded") : t("mail_sent", "Message sent"));
+            loadUnreadCount();
+            state.folder = "inbox";
+            state.search = "";
+            state.context = "";
+            const searchEl = root && root.querySelector("#cr-mail-search");
+            if (searchEl) searchEl.value = "";
+            loadFolder("inbox", { silent: true, keepFilters: true });
+            if (created && created.id) openConversationById(created.id, true);
+        } catch (error) {
+            const message = (error && error.message) || t("mail_action_failed", "That didn't work. Try again.");
+            if (state.compose) {
+                state.compose.sending = false;
+                state.compose.error = message;
+                renderCompose();
+            }
+            // The user may have closed the window while the request was in
+            // flight; the failure still has to be visible.
+            showToast(message, "error");
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Events
+    // ---------------------------------------------------------------------
+    function onClick(event) {
+        const target = event.target.closest("[data-action]");
+        if (!target || !root || !root.contains(target)) return;
+        const action = target.dataset.action;
+        if (state.railOpen && !target.closest(".cr-mail-rail") && action !== "toggle-rail") {
+            state.railOpen = false;
+            root.classList.remove("cr-mail-rail-open");
+        }
+        switch (action) {
+            case "compose":
+                event.preventDefault();
+                openCompose();
+                break;
+            case "compose-close":
+                event.preventDefault();
+                closeCompose();
+                break;
+            case "compose-keep":
+                event.preventDefault();
+                if (state.compose) {
+                    state.compose.confirmClose = false;
+                    renderCompose();
+                }
+                break;
+            case "compose-discard":
+                event.preventDefault();
+                state.compose = null;
+                recipientGen++;
+                clearTimeout(recipientTimer);
+                renderCompose();
+                break;
+            case "compose-backdrop":
+                if (event.target !== target) return;
+                closeCompose();
+                break;
+            case "compose-send":
+                event.preventDefault();
+                sendCompose();
+                break;
+            case "add-recipient": {
+                event.preventDefault();
+                const compose = state.compose;
+                const index = Number(target.dataset.index);
+                if (compose && compose.results[index]) addRecipient(compose.results[index]);
+                break;
+            }
+            case "remove-recipient": {
+                event.preventDefault();
+                const compose = state.compose;
+                const index = Number(target.dataset.index);
+                if (compose && compose.recipients[index]) {
+                    compose.recipients.splice(index, 1);
+                    renderCompose();
+                    focusComposeInput();
+                }
+                break;
+            }
+            case "add-reply-recipient": {
+                event.preventDefault();
+                const index = Number(target.dataset.index);
+                if (state.replyResults[index]) addReplyRecipient(state.replyResults[index]);
+                break;
+            }
+            case "remove-reply-recipient": {
+                event.preventDefault();
+                const index = Number(target.dataset.index);
+                if (state.replyRecipients[index]) {
+                    state.replyRecipients.splice(index, 1);
+                    renderReader();
+                    focusReplyToInput();
+                }
+                break;
+            }
+            case "remove-attachment": {
+                event.preventDefault();
+                const compose = state.compose;
+                const index = Number(target.dataset.index);
+                if (compose && compose.attachments[index]) {
+                    compose.attachments.splice(index, 1);
+                    updateComposeAttachments();
+                }
+                break;
+            }
+            case "refresh":
+                event.preventDefault();
+                refreshCurrentFolder();
+                break;
+            case "load-older":
+                event.preventDefault();
+                state.listMaxPages += LIST_MAX_PAGES;
+                loadFolder(state.folder, { silent: true, keepFilters: true });
+                break;
+            case "toggle-rail":
+                event.preventDefault();
+                state.railOpen = !state.railOpen;
+                root.classList.toggle("cr-mail-rail-open", state.railOpen);
+                break;
+            case "folder": {
+                event.preventDefault();
+                const folder = target.dataset.folder;
+                state.mobileReader = false;
+                state.railOpen = false;
+                if (root) root.classList.remove("cr-mail-rail-open");
+                if (folder && folder !== state.folder) {
+                    state.listMaxPages = LIST_MAX_PAGES;
+                    loadFolder(folder);
+                }
+                else {
+                    renderAll();
+                }
+                break;
+            }
+            case "context": {
+                event.preventDefault();
+                const context = target.dataset.context || "";
+                state.context = state.context === context ? "" : context;
+                state.mobileReader = false;
+                state.railOpen = false;
+                if (root) root.classList.remove("cr-mail-rail-open");
+                renderRail();
+                renderList();
+                break;
+            }
+            case "open":
+                event.preventDefault();
+                openConversationById(target.dataset.id, true);
+                break;
+            case "star":
+                event.preventDefault();
+                event.stopPropagation();
+                toggleStar(target.dataset.id);
+                break;
+            case "forward": {
+                event.preventDefault();
+                const conv = detailFor(target.dataset.id) || state.detail;
+                if (conv) openForward(conv);
+                break;
+            }
+            case "show-quoted": {
+                event.preventDefault();
+                const quoted = target.parentElement && target.parentElement.querySelector(".cr-mail-quoted");
+                if (quoted) {
+                    quoted.hidden = !quoted.hidden;
+                    target.textContent = quoted.hidden
+                        ? t("mail_show_quoted", "Show quoted text")
+                        : t("mail_hide_quoted", "Hide quoted text");
+                }
+                break;
+            }
+            case "toggle-read":
+                event.preventDefault();
+                toggleRead(target.dataset.id);
+                break;
+            case "archive": {
+                event.preventDefault();
+                const conv = detailFor(target.dataset.id) || rowFor(target.dataset.id);
+                if (conv) setWorkflow(target.dataset.id, conv.workflow_state === "archived" ? "read" : "archived");
+                break;
+            }
+            case "delete": {
+                event.preventDefault();
+                const id = Number(target.dataset.id);
+                state.confirmDelete = id;
+                renderReader();
+                setTimeout(() => {
+                    if (state.confirmDelete === id) {
+                        state.confirmDelete = null;
+                        renderReader();
+                    }
+                }, 6000);
+                break;
+            }
+            case "delete-confirm":
+                event.preventDefault();
+                deleteConversation(target.dataset.id);
+                break;
+            case "delete-cancel":
+                event.preventDefault();
+                state.confirmDelete = null;
+                renderReader();
+                break;
+            case "retry-detail":
+                event.preventDefault();
+                if (state.openId) openConversationById(state.openId, true);
+                break;
+            case "back-to-list":
+                event.preventDefault();
+                state.mobileReader = false;
+                if (root) root.classList.remove("cr-mail-mobile-reader");
+                renderList();
+                break;
+            default:
+                break;
+        }
+    }
+
+    function onInput(event) {
+        if (event.target && event.target.id === "cr-mail-search") {
+            state.search = event.target.value;
+            clearTimeout(listSearchTimer);
+            listSearchTimer = setTimeout(() => {
+                const scrollTop = root && root.querySelector("#cr-mail-list") ? root.querySelector("#cr-mail-list").scrollTop : 0;
+                renderList();
+                const listEl = root && root.querySelector("#cr-mail-list");
+                if (listEl) listEl.scrollTop = scrollTop;
+            }, 90);
+        }
+    }
+
+    function focusReplyBox() {
+        const textarea = root && root.querySelector("#cr-mail-reply-text");
+        if (textarea) {
+            textarea.focus();
+            textarea.setSelectionRange(textarea.value.length, textarea.value.length);
+        }
+    }
+
+    function focusSearchBox() {
+        const input = root && root.querySelector("#cr-mail-search");
+        if (input) {
+            input.focus();
+            input.select();
+        }
+    }
+
+    function moveSelection(delta) {
+        const visible = visibleConversations();
+        if (!visible.length) return;
+        let index = visible.findIndex((conv) => Number(conv.id) === Number(state.openId));
+        if (index < 0) index = delta > 0 ? -1 : visible.length;
+        index = Math.max(0, Math.min(visible.length - 1, index + delta));
+        const conv = visible[index];
+        if (!conv) return;
+        openConversationById(conv.id, true);
+        requestAnimationFrame(() => {
+            const row = root && root.querySelector('.cr-mail-row[data-id="' + conv.id + '"]');
+            if (row && row.scrollIntoView) row.scrollIntoView({ block: "nearest" });
+        });
+    }
+
+    function onKeydown(event) {
+        if (!mounted || !root) return;
+        const target = event.target;
+        const focused = document.activeElement;
+        const pageLevelFocus = !focused || focused === document.body || focused === document.documentElement;
+        // The native/Better Sidebar stays interactive; let its own keyboard
+        // shortcuts work when one of its controls has focus.
+        if (!root.contains(target) && !pageLevelFocus) return;
+        const tag = (target && target.tagName ? target.tagName : "").toLowerCase();
+        const typing = tag === "input" || tag === "textarea" || tag === "select" || (target && target.isContentEditable);
+        if (event.key === "Escape") {
+            if (state.compose) {
+                event.preventDefault();
+                closeCompose();
+                return;
+            }
+            if (state.search && target && target.id === "cr-mail-search") {
+                event.preventDefault();
+                state.search = "";
+                if (target.value !== undefined) target.value = "";
+                renderList();
+                return;
+            }
+            if (state.mobileReader) {
+                event.preventDefault();
+                state.mobileReader = false;
+                if (root) root.classList.remove("cr-mail-mobile-reader");
+                renderReader();
+                return;
+            }
+            if (state.search && !typing) {
+                event.preventDefault();
+                state.search = "";
+                const input = root && root.querySelector("#cr-mail-search");
+                if (input) input.value = "";
+                renderList();
+                return;
+            }
+            if (typing) return;
+        }
+        if (typing) return;
+        if (event.ctrlKey || event.metaKey || event.altKey) return;
+        if (state.compose) return;
+        if (event.key === "/") {
+            event.preventDefault();
+            focusSearchBox();
+        } else if (event.key === "c" || event.key === "C") {
+            event.preventDefault();
+            openCompose();
+        } else if ((event.key === "r" || event.key === "R") && state.openId) {
+            event.preventDefault();
+            focusReplyBox();
+        } else if (event.key === "j" || event.key === "ArrowDown") {
+            event.preventDefault();
+            moveSelection(1);
+        } else if (event.key === "k" || event.key === "ArrowUp") {
+            event.preventDefault();
+            moveSelection(-1);
+        } else if ((event.key === "Enter" || event.key === " ") && target && target.closest && target.closest('[data-action="open"]')) {
+            event.preventDefault();
+            target.closest('[data-action="open"]').click();
+        }
+    }
+
+    function bindRootEvents(el) {
+        el.addEventListener("click", onClick);
+        el.addEventListener("input", onInput);
+        // A broken Canvas avatar should fall back to initials instead of a
+        // broken-image glyph; the image is replaced in place.
+        el.addEventListener("error", (event) => {
+            const img = event.target;
+            if (!img || img.tagName !== "IMG") return;
+            const host = img.closest(".cr-mail-avatar");
+            if (!host) return;
+            host.textContent = host.dataset.initials || "?";
+        }, true);
+    }
+
+    // ---------------------------------------------------------------------
+    // Boot: storage flag, navigation, mount guard
+    // ---------------------------------------------------------------------
+    function watchNavigation() {
+        // Only react when the conversation id in the URL actually changes. The
+        // reader itself does not rewrite the URL, so comparing against the open
+        // id would make this interval drag the user back to a stale deep link.
+        let lastUrlId = idFromLocation();
+        const updateFromUrl = () => {
+            syncMountState();
+            const deepId = idFromLocation();
+            if (deepId === lastUrlId) return;
+            lastUrlId = deepId;
+            if (mounted && deepId) openConversationById(deepId, true);
+        };
+        ["pushState", "replaceState"].forEach((method) => {
+            const original = history[method];
+            if (typeof original !== "function") return;
+            history[method] = function (...args) {
+                const result = original.apply(this, args);
+                setTimeout(updateFromUrl, 0);
+                return result;
+            };
+        });
+        window.addEventListener("popstate", () => setTimeout(updateFromUrl, 0));
+        // Canvas sometimes swaps routes without either hook (and may wipe body
+        // children); this cheap guard puts the overlay back if it is ever lost.
+        setInterval(() => {
+            if (!enabled) return;
+            if (isConversationsPath()) {
+                if (!mounted || !root || !document.body.contains(root)) {
+                    mounted = false;
+                    syncMountState();
+                } else {
+                    ensureGeometryWatch();
+                    positionMailOverContent();
+                    copyContentSurface();
+                    const deepId = idFromLocation();
+                    if (deepId !== lastUrlId) {
+                        lastUrlId = deepId;
+                        if (deepId) openConversationById(deepId, true);
+                    }
+                }
+            } else if (mounted) {
+                unmount();
+            }
+        }, 1200);
+    }
+
+    function readFlag() {
+        try {
+            chrome.storage.sync.get([STORAGE_KEY, "canvas_mail_active_contexts", "canvas_mail_course_colors", "cr_anim_entrance", "cr_anim_stagger"], (sync) => {
+                if (chrome.runtime.lastError) return;
+                enabled = !!(sync && sync[STORAGE_KEY] === true);
+                state.activeContextsOnly = !sync || sync.canvas_mail_active_contexts !== false;
+                state.showCourseColors = !sync || sync.canvas_mail_course_colors !== false;
+                state.animEntrance = !!sync && sync.cr_anim_entrance === true;
+                state.animStagger = !!sync && sync.cr_anim_stagger === true;
+                state.animIn = state.animEntrance || state.animStagger;
+                if (!enabled) document.documentElement.classList.remove("cr-mail-pending");
+                if (enabled && isConversationsPath()) {
+                    // Hide the native content column as soon as the flag is known,
+                    // before Canvas paints its inbox. If this turns out not to be a
+                    // Canvas page, unhide as soon as the DOM is available.
+                    document.documentElement.classList.add("cr-mail-pending");
+                    const verifyCanvas = () => {
+                        if (document.body && !looksLikeCanvasPage()) {
+                            document.documentElement.classList.remove("cr-mail-pending");
+                        }
+                    };
+                    if (document.readyState === "loading") {
+                        document.addEventListener("DOMContentLoaded", verifyCanvas, { once: true });
+                    } else {
+                        setTimeout(verifyCanvas, 0);
+                    }
+                    // Hard fail-safe: never leave the native page hidden forever.
+                    setTimeout(() => {
+                        if (!mounted) document.documentElement.classList.remove("cr-mail-pending");
+                    }, 4000);
+                }
+                syncMountState();
+            });
+        } catch (_) { /* extension context gone */ }
+    }
+
+    const MAIL_SURFACE_KEYS = [
+        "customBackgroundLink", "customBackgroundColor", "customBackgroundColorTransparent",
+        "customBackgroundDaily", "customBackgroundNasaDaily", "bg_opacity", "bg_blur",
+        "fitImageToScreen", "better_sidebar", "full_width", "hide_sidebar",
+    ];
+
+    chrome.storage.onChanged.addListener((changes, area) => {
+        if (area !== "sync") return;
+        if (changes.canvas_mail_active_contexts) {
+            state.activeContextsOnly = changes.canvas_mail_active_contexts.newValue !== false;
+            if (mounted) {
+                renderRail();
+                if (state.activeContextsOnly) loadActiveContexts();
+            }
+        }
+        if (changes.cr_anim_entrance || changes.cr_anim_stagger) {
+            if (changes.cr_anim_entrance) state.animEntrance = changes.cr_anim_entrance.newValue === true;
+            if (changes.cr_anim_stagger) state.animStagger = changes.cr_anim_stagger.newValue === true;
+            state.animIn = state.animEntrance || state.animStagger;
+            if (mounted && root) {
+                root.classList.remove("cr-mail-anim-in");
+                void root.offsetWidth;
+                root.classList.toggle("cr-mail-anim-in", state.animIn);
+            }
+        }
+        if (changes.canvas_mail_course_colors) {
+            state.showCourseColors = changes.canvas_mail_course_colors.newValue !== false;
+            if (mounted) {
+                renderRail();
+                updateComposeContextOptions();
+                renderReader();
+            }
+        }
+        if (changes.dark_mode || changes.dark_preset || changes.device_dark) {
+            applyAccentInk();
+            scheduleMailChromeRefresh();
+        }
+        if (MAIL_SURFACE_KEYS.some((key) => changes[key])) scheduleMailChromeRefresh();
+        if (!changes[STORAGE_KEY]) return;
+        enabled = changes[STORAGE_KEY].newValue === true;
+        if (!enabled) {
+            unmount();
+            return;
+        }
+        syncMountState();
+    });
+
+    // Hide the native inbox immediately on /conversations; the feature flag is
+    // read a few milliseconds later. If Canvas Mail is off, readFlag unhides it.
+    if (isConversationsPath() && document.documentElement) {
+        if (!document.getElementById("canvasrefined-mail-pending-style")) {
+            const pendingStyle = document.createElement("style");
+            pendingStyle.id = "canvasrefined-mail-pending-style";
+            pendingStyle.textContent = "html.cr-mail-pending #content{visibility:hidden!important;}";
+            (document.head || document.documentElement).appendChild(pendingStyle);
+        }
+        document.documentElement.classList.add("cr-mail-pending");
+        setTimeout(() => {
+            if (!mounted) document.documentElement.classList.remove("cr-mail-pending");
+        }, 4000);
+    }
+    try { window.__crCanvasMailClearCache = clearMailCache; } catch (_) { /* no window */ }
+    chrome.storage.onChanged.addListener((changes, area) => {
+        if (area === "local" && changes.canvas_mail_cache_cleared) clearMailCache();
+    });
+    watchNavigation();
+    try {
+        window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyAccentInk);
+    } catch (_) { /* older browsers use addListener, not needed for correctness */ }
+    readFlag();
+    if (document.readyState === "loading") {
+        document.addEventListener("DOMContentLoaded", () => { if (enabled) syncMountState(); }, { once: true });
+    }
+})();

@@ -1563,7 +1563,9 @@ html.cr-anim-entrance-prep *:not(
     #left-side-wrapper,
     #menu,
     #better-sidebar-container,
-    #canvasrefined-overlay-host
+    #canvasrefined-overlay-host,
+    #canvasrefined-mail-root,
+    #canvasrefined-mail-root *
 ) {
     opacity: 0 !important;
     /* Vertical only, and upward: a horizontal offset (or the old rotate) widened the
@@ -1596,7 +1598,9 @@ html.cr-anim-entrance *:not(
     #left-side-wrapper,
     #menu,
     #better-sidebar-container,
-    #canvasrefined-overlay-host
+    #canvasrefined-overlay-host,
+    #canvasrefined-mail-root,
+    #canvasrefined-mail-root *
 ) {
     transition: opacity calc(0.5s + 0.2s * var(--child-of-5)) ease-out,
                 transform calc(0.5s + 0.2s * var(--child-of-5)) ease-out;
@@ -1635,7 +1639,9 @@ html.cr-anim-stagger *:not(
     #left-side-wrapper,
     #menu,
     #better-sidebar-container,
-    #canvasrefined-overlay-host
+    #canvasrefined-overlay-host,
+    #canvasrefined-mail-root,
+    #canvasrefined-mail-root *
 ) {
     /* transform, not translate: the pre-roll offsets each element with
        transform: translateY(...), so transitioning transform is what makes them drop in
