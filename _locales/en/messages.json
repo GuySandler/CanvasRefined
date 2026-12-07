@@ -2759,5 +2759,8 @@
     },
     "mail_forward_message": {
         "message": "Forward message"
+    },
+    "mail_loading_more": {
+        "message": "Loading more…"
     }
 }

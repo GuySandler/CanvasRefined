@@ -975,14 +975,14 @@ html.cr-mail-open body {overflow: hidden !important;}
 /* The overlay paints a copy of #content's glass surface (custom background +
    opacity + blur) and keeps the sidebar visible, so the native column is only
    hidden from paint/tab order. */
-html.cr-mail-open #content {visibility: hidden !important;}
+html.cr-mail-open #content {visibility: hidden !important; opacity: 0 !important;}
 /* The native nav badge would keep advertising unread mail while the inbox is open. */
 html.cr-mail-open [data-nav-item-id="global_nav_conversations_link"] .better-sidebar-badge,
 html.cr-mail-open #global_nav_conversations_link .menu-item__badge,
 html.cr-mail-open #global_nav_conversations_link .ic-app-header__menu-list-item__badge {display: none !important;}
 /* The storage flag is read before Canvas' inbox paints; hide the native
    content area for that gap so the revamp does not flash the old UI. */
-html.cr-mail-pending #content {visibility: hidden !important;}
+html.cr-mail-pending #content {visibility: hidden !important; opacity: 0 !important;}
 
 #canvasrefined-mail-root.cr-mail {
     --cr-mail-bg: var(--bcbackground-0, #ffffff);
@@ -1337,6 +1337,8 @@ html.cr-mail-pending #content {visibility: hidden !important;}
     overflow-y: auto;
     overscroll-behavior: contain;
 }
+.cr-mail .cr-mail-list-more {display: flex; align-items: center; justify-content: center; gap: 8px; padding: 14px; color: var(--cr-mail-muted); font-size: 12px;}
+.cr-mail .cr-mail-list-more .cr-mail-spinner {margin-left: 0;}
 .cr-mail .cr-mail-row {
     position: relative;
     display: flex;
@@ -1947,6 +1949,7 @@ html.cr-mail-pending #content {visibility: hidden !important;}
 .cr-mail .cr-mail-suggest-item:hover {background: var(--cr-mail-hover);}
 .cr-mail .cr-mail-suggest-main {display: flex; flex-direction: column; justify-content: center; gap: 1px; min-width: 0; line-height: 1.25;}
 .cr-mail .cr-mail-suggest-name {font-size: 13px; line-height: 1.3; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;}
+.cr-mail .cr-mail-pronouns {margin-left: 5px; font-size: 10px; font-weight: 600; color: var(--cr-mail-muted);}
 .cr-mail .cr-mail-suggest-hint {font-size: 11px; line-height: 1.3; color: var(--cr-mail-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;}
 .cr-mail .cr-mail-context-select-row {display: flex; align-items: center; gap: 8px; min-height: 34px;}
 .cr-mail .cr-mail-locked-value {
@@ -2167,8 +2170,8 @@ html.cr-mail-pending #content {visibility: hidden !important;}
 /* Animate position only, never opacity: Chrome pauses animations in occluded
    tabs, and an opacity animation stuck at frame 0 would hide the whole client. */
 @keyframes cr-mail-pane-enter {
-    from {transform: translateY(5px);}
-    to {transform: none;}
+    from {opacity: 0; transform: translateY(5px);}
+    to {opacity: 1; transform: none;}
 }
 @keyframes cr-mail-modal-in {
     from {transform: translateY(8px) scale(.985);}
@@ -2178,6 +2181,14 @@ html.cr-mail-pending #content {visibility: hidden !important;}
 .cr-mail.cr-mail-anim-in .cr-mail-listpane {animation: cr-mail-pane-enter .34s ease-out .07s both;}
 .cr-mail.cr-mail-anim-in .cr-mail-reader {animation: cr-mail-pane-enter .34s ease-out .11s both;}
 .cr-mail.cr-mail-anim-in .cr-mail-topbar {animation: cr-mail-pane-enter .3s ease-out both;}
+/* Stagger fade-in: cascade the panes a little further apart. */
+.cr-mail.cr-mail-anim-in .cr-mail-rail {animation-delay: .06s;}
+.cr-mail.cr-mail-anim-in .cr-mail-listpane {animation-delay: .18s;}
+.cr-mail.cr-mail-anim-in .cr-mail-reader {animation-delay: .3s;}
+.cr-mail.cr-mail-anim-done .cr-mail-rail,
+.cr-mail.cr-mail-anim-done .cr-mail-listpane,
+.cr-mail.cr-mail-anim-done .cr-mail-reader,
+.cr-mail.cr-mail-anim-done .cr-mail-topbar {animation: none !important; opacity: 1 !important; transform: none !important;}
 html.cr-anim-list-hover .cr-mail-row {transition: background .16s ease, transform .16s ease;}
 html.cr-anim-list-hover .cr-mail-row:hover {transform: translateX(2px);}
 html.cr-anim-control-lift .cr-mail-btn,
@@ -2193,6 +2204,42 @@ html.cr-anim-control-lift .cr-mail-context:hover {transform: translateY(-1px);}
 html.cr-anim-press .cr-mail-btn:active,
 html.cr-anim-press .cr-mail-icon-btn:active,
 html.cr-anim-press .cr-mail-compose-btn:active {transform: scale(.97);}
+
+@keyframes cr-mail-item-in {
+    from {opacity: 0; transform: translateY(4px);}
+    to {opacity: 1; transform: none;}
+}
+.cr-mail.cr-mail-anim-in .cr-mail-compose-btn,
+.cr-mail.cr-mail-anim-in .cr-mail-folder,
+.cr-mail.cr-mail-anim-in .cr-mail-context,
+.cr-mail.cr-mail-anim-in .cr-mail-row,
+.cr-mail.cr-mail-anim-in .cr-mail-msg,
+.cr-mail.cr-mail-anim-in .cr-mail-reader-head {animation: cr-mail-item-in .26s ease-out both;}
+.cr-mail.cr-mail-anim-in .cr-mail-folders .cr-mail-folder:nth-child(1) {animation-delay: .08s;}
+.cr-mail.cr-mail-anim-in .cr-mail-folders .cr-mail-folder:nth-child(2) {animation-delay: .12s;}
+.cr-mail.cr-mail-anim-in .cr-mail-folders .cr-mail-folder:nth-child(3) {animation-delay: .16s;}
+.cr-mail.cr-mail-anim-in .cr-mail-folders .cr-mail-folder:nth-child(4) {animation-delay: .2s;}
+.cr-mail.cr-mail-anim-in .cr-mail-folders .cr-mail-folder:nth-child(5) {animation-delay: .24s;}
+.cr-mail.cr-mail-anim-in .cr-mail-list .cr-mail-row:nth-child(1) {animation-delay: .14s;}
+.cr-mail.cr-mail-anim-in .cr-mail-list .cr-mail-row:nth-child(2) {animation-delay: .18s;}
+.cr-mail.cr-mail-anim-in .cr-mail-list .cr-mail-row:nth-child(3) {animation-delay: .22s;}
+.cr-mail.cr-mail-anim-in .cr-mail-list .cr-mail-row:nth-child(4) {animation-delay: .26s;}
+.cr-mail.cr-mail-anim-in .cr-mail-list .cr-mail-row:nth-child(5) {animation-delay: .3s;}
+.cr-mail.cr-mail-anim-in .cr-mail-list .cr-mail-row:nth-child(6) {animation-delay: .34s;}
+.cr-mail.cr-mail-anim-in .cr-mail-list .cr-mail-row:nth-child(7) {animation-delay: .38s;}
+.cr-mail.cr-mail-anim-in .cr-mail-list .cr-mail-row:nth-child(8) {animation-delay: .42s;}
+.cr-mail.cr-mail-anim-in .cr-mail-list .cr-mail-row:nth-child(9) {animation-delay: .46s;}
+.cr-mail.cr-mail-anim-in .cr-mail-list .cr-mail-row:nth-child(10) {animation-delay: .5s;}
+.cr-mail.cr-mail-anim-in .cr-mail-thread .cr-mail-msg:nth-child(1) {animation-delay: .18s;}
+.cr-mail.cr-mail-anim-in .cr-mail-thread .cr-mail-msg:nth-child(2) {animation-delay: .24s;}
+.cr-mail.cr-mail-anim-in .cr-mail-thread .cr-mail-msg:nth-child(3) {animation-delay: .3s;}
+.cr-mail.cr-mail-anim-in .cr-mail-thread .cr-mail-msg:nth-child(4) {animation-delay: .36s;}
+.cr-mail.cr-mail-anim-done .cr-mail-compose-btn,
+.cr-mail.cr-mail-anim-done .cr-mail-folder,
+.cr-mail.cr-mail-anim-done .cr-mail-context,
+.cr-mail.cr-mail-anim-done .cr-mail-row,
+.cr-mail.cr-mail-anim-done .cr-mail-msg,
+.cr-mail.cr-mail-anim-done .cr-mail-reader-head {animation: none !important; opacity: 1 !important; transform: none !important;}
 html.cr-anim-popup-in .cr-mail-modal {animation: cr-mail-modal-in .2s ease-out both;}
 html.cr-anim-card-zoom .cr-mail-row:hover {transform: scale(1.008);}
 /* Quoted reply text from external email clients. */

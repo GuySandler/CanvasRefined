@@ -15,8 +15,9 @@ top-level names would collide with content.js' globals.
     const ROOT_ID = "canvasrefined-mail-root";
     const HTML_CLASS = "cr-mail-open";
     const STORAGE_KEY = "canvas_mail";
-    const LIST_PER_PAGE = 50;
-    const LIST_MAX_PAGES = 4;
+    const LIST_PER_PAGE = 30;
+    const LIST_INITIAL_RENDER = 20;
+    const LIST_RENDER_STEP = 10;
     const SELF_TTL_MS = 60 * 60 * 1000;
     const CACHE_PREFIX = "canvas_mail_cache_v1_";
     const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
@@ -43,7 +44,9 @@ top-level names would collide with content.js' globals.
         listError: "",
         listLoaded: false,
         listHasMore: false,
-        listMaxPages: LIST_MAX_PAGES,
+        listNextUrl: null,
+        listRenderLimit: LIST_INITIAL_RENDER,
+        listLoadingMore: false,
         listGen: 0,
         search: "",
         context: "",
@@ -80,6 +83,8 @@ top-level names would collide with content.js' globals.
         animEntrance: false,
         animStagger: false,
         animIn: false,
+        staggerPlayed: false,
+        workflowOverrides: new Map(),
         conversationFolderId: undefined,
         savedTitle: null,
         compose: null,
@@ -90,6 +95,7 @@ top-level names would collide with content.js' globals.
     let mounted = false;
     let unreadTimer = 0;
     let refreshAgeTimer = 0;
+    let mailAnimDoneTimer = 0;
     let toastTimer = 0;
     let entranceWaitTimer = 0;
     let entranceWaitDeadline = 0;
@@ -221,6 +227,16 @@ top-level names would collide with content.js' globals.
         return url ? url[1] : null;
     }
 
+    async function fetchConversationPage(url) {
+        const response = await pageFetch(url, { headers: { accept: "application/json" } });
+        if (!response.ok) throw new Error(await errorMessage(response));
+        const data = await response.json();
+        return {
+            items: Array.isArray(data) ? data : [],
+            next: nextPageUrl(response.headers.get("Link")),
+        };
+    }
+
     async function fetchPages(url, maxPages) {
         const all = [];
         let next = url;
@@ -300,7 +316,12 @@ top-level names would collide with content.js' globals.
             id: person.id,
             name: personName(person) || String(person.id),
             avatar_url: person.avatar_url || "",
+            pronouns: person.pronouns || "",
         };
+    }
+
+    function personPronouns(person) {
+        return person && typeof person.pronouns === "string" ? person.pronouns.trim() : "";
     }
 
     function defaultReplyRecipients(conv) {
@@ -547,7 +568,7 @@ top-level names would collide with content.js' globals.
         const label = initials(name);
         const style = `--cr-mail-avatar-bg:${avatarColor(name)}`;
         if (url) {
-            return `<span class="${cls}" style="${style}" data-initials="${esc(label)}"><img src="${esc(url)}" alt="" loading="lazy" referrerpolicy="no-referrer"></span>`;
+            return `<span class="${cls}" style="${style}" data-initials="${esc(label)}"><img src="${esc(url)}" alt="" decoding="sync" referrerpolicy="no-referrer"></span>`;
         }
         return `<span class="${cls}" style="${style}" data-initials="${esc(label)}" aria-hidden="true">${esc(label)}</span>`;
     }
@@ -743,6 +764,12 @@ top-level names would collide with content.js' globals.
             <div class="cr-mail-toasts" id="cr-mail-toasts" role="status" aria-live="polite"></div>
         `;
         bindRootEvents(el);
+        const listScroller = el.querySelector("#cr-mail-list");
+        if (listScroller) {
+            listScroller.addEventListener("scroll", () => {
+                if (listScroller.scrollTop + listScroller.clientHeight >= listScroller.scrollHeight - 180) loadMoreList();
+            }, { passive: true });
+        }
         return el;
     }
 
@@ -753,6 +780,21 @@ top-level names would collide with content.js' globals.
     function entranceAnimationActive() {
         const cl = document.documentElement.classList;
         return cl.contains("cr-anim-entrance-prep") || cl.contains("cr-anim-entrance") || cl.contains("cr-anim-stagger");
+    }
+
+    function applyMailAnimation() {
+        if (!root) return;
+        root.classList.remove("cr-mail-anim-in", "cr-mail-stagger-in", "cr-mail-anim-done");
+        clearTimeout(mailAnimDoneTimer);
+        if (!state.animIn) return;
+        root.classList.add("cr-mail-anim-in");
+        if (state.animStagger) root.classList.add("cr-mail-stagger-in");
+        void root.offsetWidth;
+        // Safety net: if the tab is occluded and Chrome freezes the animation at
+        // frame 0, force the final visible state after the animation window.
+        mailAnimDoneTimer = setTimeout(() => {
+            if (root) root.classList.add("cr-mail-anim-done");
+        }, state.animStagger ? 2400 : 1000);
     }
 
     function cancelEntranceTransitions() {
@@ -780,7 +822,8 @@ top-level names would collide with content.js' globals.
         if (!state.savedTitle) state.savedTitle = document.title;
         document.title = t("canvas_mail", "Canvas Mail Refined");
         mounted = true;
-        root.classList.toggle("cr-mail-anim-in", state.animIn);
+        state.staggerPlayed = false;
+        applyMailAnimation();
         document.addEventListener("keydown", onKeydown, true);
         start();
         renderAll();
@@ -1133,7 +1176,7 @@ top-level names would collide with content.js' globals.
 
         titleEl.innerHTML = `
             <span class="cr-mail-title-text">${esc(folderName)}</span>
-            <span class="cr-mail-title-count">${state.listLoaded ? visible.length : ""}</span>
+            <span class="cr-mail-title-count">${state.listLoaded ? visible.length + (state.listHasMore ? "+" : "") : ""}</span>
             ${scopeNote}
             <span class="cr-mail-list-title-actions">
                 <span class="cr-mail-refresh-age" id="cr-mail-refresh-age" aria-live="polite"></span>
@@ -1177,7 +1220,54 @@ top-level names would collide with content.js' globals.
             return;
         }
 
-        listEl.innerHTML = visible.map(listRow).join("");
+        const unlimited = !!(state.search.trim() || state.context);
+        const renderLimit = unlimited ? visible.length : Math.min(visible.length, state.listRenderLimit);
+        listEl.innerHTML = visible.slice(0, renderLimit).map(listRow).join("")
+            + (state.listLoadingMore
+                ? `<div class="cr-mail-list-more"><span class="cr-mail-spinner"></span>${esc(t("mail_loading_more", "Loading more…"))}</div>`
+                : "");
+        if (!unlimited && state.listRenderLimit < visible.length) {
+            requestAnimationFrame(() => {
+                if (root && listEl.isConnected && listEl.scrollHeight <= listEl.clientHeight + 8) {
+                    state.listRenderLimit = visible.length;
+                    renderList();
+                }
+            });
+        }
+    }
+
+    async function loadMoreList() {
+        if (!mounted || state.listLoading || state.listLoadingMore) return;
+        const visible = visibleConversations();
+        if (state.listRenderLimit < visible.length) {
+            state.listRenderLimit = Math.min(visible.length, state.listRenderLimit + LIST_RENDER_STEP);
+            renderList();
+            return;
+        }
+        if (!state.listNextUrl) return;
+        const gen = state.listGen;
+        state.listLoadingMore = true;
+        renderList();
+        try {
+            const page = await fetchConversationPage(state.listNextUrl);
+            if (gen !== state.listGen) return;
+            const more = page.items;
+            applyWorkflowOverrides(more);
+            state.list = state.list.concat(more);
+            state.listNextUrl = page.next || null;
+            state.listHasMore = !!page.next;
+            // Keep at most ten loaded-but-hidden rows after a new page arrives.
+            state.listRenderLimit = Math.max(state.listRenderLimit, state.list.length - 10);
+            writeMailCache("list_" + state.folder, state.list, { hasMore: state.listHasMore, next: state.listNextUrl });
+        } catch (error) {
+            showToast((error && error.message) || t("mail_load_failed", "Couldn't load your mail"), "error");
+        } finally {
+            if (gen === state.listGen) {
+                state.listLoadingMore = false;
+                renderRail();
+                renderList();
+            }
+        }
     }
 
     function mailCacheKey(kind) {
@@ -1236,27 +1326,45 @@ top-level names would collide with content.js' globals.
             if (gen !== state.listGen) return;
             if (cached && Array.isArray(cached.data)) {
                 state.list = cached.data;
-                state.listHasMore = cached.hasMore === true;
+                applyWorkflowOverrides(state.list);
+                state.listNextUrl = cached.next || null;
+                state.listHasMore = !!state.listNextUrl;
+                state.listRenderLimit = LIST_INITIAL_RENDER;
                 state.listLoaded = true;
                 state.lastRefreshAt = cached.at;
+                if (state.animStagger && !state.staggerPlayed) {
+                    state.staggerPlayed = true;
+                    applyMailAnimation();
+                }
             } else {
                 state.list = [];
+                state.listHasMore = false;
+                state.listNextUrl = null;
+                state.listRenderLimit = LIST_INITIAL_RENDER;
                 state.listLoaded = false;
             }
+            state.listLoadingMore = false;
         }
         renderRail();
         renderList();
         updateRefreshAge();
         try {
-            const result = await fetchPages(folderUrl(folder), state.listMaxPages);
+            const page = await fetchConversationPage(folderUrl(folder));
             if (gen !== state.listGen) return;
-            const list = result.items;
+            const list = page.items;
+            applyWorkflowOverrides(list);
             state.list = list;
-            state.listHasMore = result.hasMore;
+            state.listNextUrl = page.next || null;
+            state.listHasMore = !!page.next;
+            state.listRenderLimit = Math.max(state.listRenderLimit, LIST_INITIAL_RENDER);
             state.listLoaded = true;
             state.lastRefreshAt = Date.now();
             updateRefreshAge();
-            writeMailCache("list_" + folder, list, { hasMore: result.hasMore });
+            if (state.animStagger && !state.staggerPlayed) {
+                state.staggerPlayed = true;
+                applyMailAnimation();
+            }
+            writeMailCache("list_" + folder, list, { hasMore: state.listHasMore, next: state.listNextUrl });
             // Keep an open conversation in sync with the fresh row (star/unread state).
             if (state.openId) {
                 const row = list.find((conv) => conv.id === state.openId);
@@ -1471,6 +1579,8 @@ top-level names would collide with content.js' globals.
         }
         const mine = messageIsMine(msg);
         const author = messageAuthorName(msg, conv);
+        const authorPerson = participantsOf(conv).find((person) => Number(person.id) === Number(msg.author_id));
+        const authorPronouns = personPronouns(authorPerson);
         const authorContext = conv.context_name || t("mail_direct_message", "Direct message");
         const forwarded = Array.isArray(msg.forwarded_messages) ? msg.forwarded_messages : [];
         const attachments = Array.isArray(msg.attachments) ? msg.attachments : [];
@@ -1484,7 +1594,7 @@ top-level names would collide with content.js' globals.
                             ${mine ? `<span class="cr-mail-msg-you">${esc(t("mail_you", "You"))}</span>` : ""}
                             <time datetime="${esc(msg.created_at || "")}" title="${esc(fullTime(msg.created_at))}">${esc(formatMessageTime(msg.created_at))}</time>
                         </div>
-                        <div class="cr-mail-msg-author-context">${esc(authorContext)}</div>
+                        <div class="cr-mail-msg-author-context">${authorPronouns ? `<span class="cr-mail-pronouns">${esc(authorPronouns)}</span><span aria-hidden="true"> · </span>` : ""}${esc(authorContext)}</div>
                     </div>
                     <div class="cr-mail-msg-body">${sanitizeMessageHtml(msg.body)}</div>
                     ${forwarded.map((forward) => `
@@ -1550,6 +1660,16 @@ top-level names would collide with content.js' globals.
         if (!convId) return;
         state.openId = convId;
         state.mobileReader = true;
+        const optimisticRow = rowFor(convId);
+        if (optimisticRow && isUnread(optimisticRow)) {
+            optimisticRow.workflow_state = "read";
+            setWorkflowOverride(convId, "read");
+            if (state.unreadCount !== null) {
+                state.unreadCount = Math.max(0, Number(state.unreadCount) - 1);
+            }
+            updateRowReadDom(convId);
+            renderRail();
+        }
         if (state.readerConvId !== convId) state.readerConvId = null;
         state.confirmDelete = null;
         state.detailError = "";
@@ -1575,10 +1695,11 @@ top-level names would collide with content.js' globals.
                 state.detail = cached.data;
                 state.detailLoading = false;
                 if (!state.replyRecipients.length) state.replyRecipients = defaultReplyRecipients(state.detail);
+                setWorkflowOverride(convId, "read");
             }
         }
-        renderList();
         renderReader();
+        syncListSelection();
         try {
             const params = new URLSearchParams({ auto_mark_as_read: "true" });
             params.append("include[]", "participant_avatars");
@@ -1596,6 +1717,8 @@ top-level names would collide with content.js' globals.
                 }
             }
             detail.workflow_state = detail.workflow_state === "unread" ? "read" : detail.workflow_state;
+            setWorkflowOverride(convId, "read");
+            updateRowReadDom(convId);
             // The row preview can change while reading a conversation another person
             // just replied to; fold the fresh counters back into the list.
             if (row) {
@@ -1612,7 +1735,8 @@ top-level names would collide with content.js' globals.
             if (gen === state.detailGen) {
                 state.detailLoading = false;
                 renderRail();
-                renderList();
+                syncListSelection();
+                updateRowReadDom(convId);
                 renderReader();
             }
         }
@@ -1622,7 +1746,8 @@ top-level names would collide with content.js' globals.
         const silent = !!(options && options.silent);
         if (!silent) return openConversationById(id, true);
         try {
-            const params = new URLSearchParams({ auto_mark_as_read: "true" });
+            // Refreshing what is already open must not silently mark it read.
+            const params = new URLSearchParams({ auto_mark_as_read: "false" });
             params.append("include[]", "participant_avatars");
             const detail = await getJson(domain() + "/api/v1/conversations/" + id + "?" + params.toString());
             if (state.openId === Number(id)) {
@@ -1644,6 +1769,45 @@ top-level names would collide with content.js' globals.
 
     function detailFor(id) {
         return (state.detail && Number(state.detail.id) === Number(id)) ? state.detail : null;
+    }
+
+    function setWorkflowOverride(id, workflow) {
+        state.workflowOverrides.set(Number(id), { state: workflow, at: Date.now() });
+    }
+
+    function applyWorkflowOverrides(list) {
+        const now = Date.now();
+        list.forEach((conv) => {
+            const override = state.workflowOverrides.get(Number(conv.id));
+            if (!override) return;
+            if (now - override.at > 10 * 60 * 1000) {
+                state.workflowOverrides.delete(Number(conv.id));
+                return;
+            }
+            conv.workflow_state = override.state;
+        });
+    }
+
+    function syncListSelection() {
+        if (!root) return;
+        root.querySelectorAll(".cr-mail-row").forEach((row) => {
+            row.classList.toggle("is-active", Number(row.dataset.id) === Number(state.openId));
+        });
+    }
+
+    function updateRowReadDom(id) {
+        if (!root) return;
+        const rowEl = root.querySelector('.cr-mail-row[data-id="' + CSS.escape(String(id)) + '"]');
+        if (!rowEl) return;
+        const conv = rowFor(id);
+        const unread = conv ? isUnread(conv) : false;
+        rowEl.classList.toggle("is-unread", unread);
+        const dot = rowEl.querySelector(".cr-mail-unread-dot");
+        if (!unread) { if (dot) dot.remove(); return; }
+        if (!dot) {
+            const name = rowEl.querySelector(".cr-mail-row-name");
+            if (name) name.insertAdjacentHTML("afterbegin", '<span class="cr-mail-unread-dot" aria-hidden="true"></span>');
+        }
     }
 
     function applyLocal(id, patch) {
@@ -1682,6 +1846,7 @@ top-level names would collide with content.js' globals.
         const wasUnread = previous === "unread";
         const nowUnread = workflow === "unread";
         applyLocal(id, { workflow_state: workflow });
+        setWorkflowOverride(id, workflow);
         if (wasUnread !== nowUnread && state.unreadCount !== null) {
             state.unreadCount = Math.max(0, Number(state.unreadCount) + (nowUnread ? 1 : -1));
         }
@@ -1745,6 +1910,7 @@ top-level names would collide with content.js' globals.
             // DELETE was in flight, so match by id instead of a saved index.
             state.list = state.list.filter((conv) => Number(conv.id) !== Number(id));
             removeMailCache("detail_" + id);
+            state.workflowOverrides.delete(Number(id));
             if (state.openId === Number(id)) {
                 state.openId = null;
                 state.detail = null;
@@ -2044,7 +2210,7 @@ top-level names would collide with content.js' globals.
             <button type="button" class="cr-mail-suggest-item" role="option" data-action="add-recipient" data-index="${index}">
                 ${avatarHtml(name, result.avatar_url, "is-small")}
                 <span class="cr-mail-suggest-main">
-                    <span class="cr-mail-suggest-name">${esc(name)}</span>
+                    <span class="cr-mail-suggest-name">${esc(name)}${personPronouns(result) ? `<span class="cr-mail-pronouns">${esc(personPronouns(result))}</span>` : ""}</span>
                     <span class="cr-mail-suggest-hint"${hint.courses ? ` data-course-fallback="${esc(hint.fallback)}" title="${esc(hint.title)}"` : ""}>${esc(hint.text)}</span>
                 </span>
             </button>`;
@@ -2063,7 +2229,7 @@ top-level names would collide with content.js' globals.
             <button type="button" class="cr-mail-suggest-item" role="option" data-action="add-reply-recipient" data-index="${index}">
                 ${avatarHtml(name, result.avatar_url, "is-small")}
                 <span class="cr-mail-suggest-main">
-                    <span class="cr-mail-suggest-name">${esc(name)}</span>
+                    <span class="cr-mail-suggest-name">${esc(name)}${personPronouns(result) ? `<span class="cr-mail-pronouns">${esc(personPronouns(result))}</span>` : ""}</span>
                     <span class="cr-mail-suggest-hint"${hint.courses ? ` data-course-fallback="${esc(hint.fallback)}" title="${esc(hint.title)}"` : ""}>${esc(hint.text)}</span>
                 </span>
             </button>`;
@@ -2406,6 +2572,7 @@ top-level names would collide with content.js' globals.
                 id,
                 name: personName(result) || result.name || String(id),
                 avatar_url: result.avatar_url || "",
+                pronouns: result.pronouns || "",
             });
         }
         compose.query = "";
@@ -2697,11 +2864,6 @@ top-level names would collide with content.js' globals.
                 event.preventDefault();
                 refreshCurrentFolder();
                 break;
-            case "load-older":
-                event.preventDefault();
-                state.listMaxPages += LIST_MAX_PAGES;
-                loadFolder(state.folder, { silent: true, keepFilters: true });
-                break;
             case "toggle-rail":
                 event.preventDefault();
                 state.railOpen = !state.railOpen;
@@ -2714,7 +2876,7 @@ top-level names would collide with content.js' globals.
                 state.railOpen = false;
                 if (root) root.classList.remove("cr-mail-rail-open");
                 if (folder && folder !== state.folder) {
-                    state.listMaxPages = LIST_MAX_PAGES;
+                    state.listRenderLimit = LIST_INITIAL_RENDER;
                     loadFolder(folder);
                 }
                 else {
@@ -3032,11 +3194,7 @@ top-level names would collide with content.js' globals.
             if (changes.cr_anim_entrance) state.animEntrance = changes.cr_anim_entrance.newValue === true;
             if (changes.cr_anim_stagger) state.animStagger = changes.cr_anim_stagger.newValue === true;
             state.animIn = state.animEntrance || state.animStagger;
-            if (mounted && root) {
-                root.classList.remove("cr-mail-anim-in");
-                void root.offsetWidth;
-                root.classList.toggle("cr-mail-anim-in", state.animIn);
-            }
+            if (mounted) applyMailAnimation();
         }
         if (changes.canvas_mail_course_colors) {
             state.showCourseColors = changes.canvas_mail_course_colors.newValue !== false;
@@ -3066,7 +3224,7 @@ top-level names would collide with content.js' globals.
         if (!document.getElementById("canvasrefined-mail-pending-style")) {
             const pendingStyle = document.createElement("style");
             pendingStyle.id = "canvasrefined-mail-pending-style";
-            pendingStyle.textContent = "html.cr-mail-pending #content{visibility:hidden!important;}";
+            pendingStyle.textContent = "html.cr-mail-pending #content{visibility:hidden!important;opacity:0!important;}";
             (document.head || document.documentElement).appendChild(pendingStyle);
         }
         document.documentElement.classList.add("cr-mail-pending");
