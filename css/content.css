@@ -976,8 +976,9 @@ html.cr-mail-open body {overflow: hidden !important;}
    opacity + blur) and keeps the sidebar visible, so the native column is only
    hidden from paint/tab order. */
 html.cr-mail-open #content {visibility: hidden !important; opacity: 0 !important;}
-/* The native nav badge would keep advertising unread mail while the inbox is open. */
-html.cr-mail-open [data-nav-item-id="global_nav_conversations_link"] .better-sidebar-badge,
+/* The native nav badge would keep advertising unread mail while the inbox is
+   open. The Better Sidebar dot stays: canvas-mail.js publishes a locally
+   corrected count for it, so it agrees with the rows on screen. */
 html.cr-mail-open #global_nav_conversations_link .menu-item__badge,
 html.cr-mail-open #global_nav_conversations_link .ic-app-header__menu-list-item__badge {display: none !important;}
 /* The storage flag is read before Canvas' inbox paints; hide the native
@@ -1007,6 +1008,7 @@ html.cr-mail-pending #content {visibility: hidden !important; opacity: 0 !import
     background: var(--cr-mail-bg);
     color: var(--cr-mail-text);
     font-family: inherit;
+    border-radius: 0 !important;
     font-size: 14px;
     line-height: 1.4;
     text-align: left;
@@ -1128,7 +1130,6 @@ html.cr-mail-pending #content {visibility: hidden !important; opacity: 0 !import
     color: var(--cr-mail-on-accent, #fff);
     font-size: 14px;
     font-weight: 700;
-    box-shadow: 0 6px 18px color-mix(in srgb, var(--cr-mail-accent) 28%, transparent);
     transition: filter .15s ease, transform .1s ease;
 }
 .cr-mail .cr-mail-compose-btn:hover {filter: brightness(1.07);}
@@ -1336,6 +1337,43 @@ html.cr-mail-pending #content {visibility: hidden !important; opacity: 0 !import
     min-height: 0;
     overflow-y: auto;
     overscroll-behavior: contain;
+}
+/* Inbox groupings: unread, then the past seven days, then everything older. */
+.cr-mail .cr-mail-section {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 16px 6px;
+    background: color-mix(in srgb, var(--cr-mail-bg) 94%, transparent);
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+    border-bottom: 1px solid color-mix(in srgb, var(--cr-mail-border) 70%, transparent);
+    pointer-events: none;
+}
+.cr-mail .cr-mail-section-label {
+    font-size: 10.5px;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: .08em;
+    color: var(--cr-mail-muted);
+}
+.cr-mail .cr-mail-section-count {
+    min-width: 18px;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: var(--cr-mail-surface-2);
+    color: var(--cr-mail-text-2);
+    font-size: 10.5px;
+    font-weight: 800;
+    text-align: center;
+}
+.cr-mail .cr-mail-section-unread .cr-mail-section-label {color: var(--cr-mail-accent);}
+.cr-mail .cr-mail-section-unread .cr-mail-section-count {background: var(--cr-mail-accent); color: var(--cr-mail-on-accent, #fff);}
+.cr-mail .cr-mail-section-unread {
+    background: color-mix(in srgb, color-mix(in srgb, var(--cr-mail-accent) 10%, var(--cr-mail-bg)) 94%, transparent);
 }
 .cr-mail .cr-mail-list-more {display: flex; align-items: center; justify-content: center; gap: 8px; padding: 14px; color: var(--cr-mail-muted); font-size: 12px;}
 .cr-mail .cr-mail-list-more .cr-mail-spinner {margin-left: 0;}

@@ -90,7 +90,8 @@ chrome.runtime.onInstalled.addListener(function () {
             "num_todo_items": 10,
             "custom_font": { "link": "", "family": "" },
             "hover_preview": true,
-            "full_width": null,
+            // On by default: Canvas caps content width, the fix un-caps it.
+            "full_width": true,
             "remlogo": null,
             "gpa_calc_bounds": {
                 "A+": { "cutoff": 97, "gpa": 4.0 },
@@ -127,6 +128,8 @@ chrome.runtime.onInstalled.addListener(function () {
             "cr_anim_popup_in": false,
             "cr_anim_stagger": false,
             "quiz_safe_mode": false,
+            // Suppresses Canvas' "add to student notes" nudges.
+            "notes_suppressor": true,
             "dark_mode_fix": [],
             "assignment_states": {},
             "tab_icons": false,
@@ -178,7 +181,7 @@ chrome.runtime.onInstalled.addListener(function () {
             "sidebar_opacity": 100,
             "bg_blur": 8,
             "sidebar_blur": 0,
-            "global_search": false,
+            "global_search": true,
             "grade_analytics": true,
             "grade_analytics_zones": false,
         }

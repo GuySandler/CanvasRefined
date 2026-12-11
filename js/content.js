@@ -2929,6 +2929,11 @@ function checkDashboardReady() {
                         setupGPACalc();
                         loadAllSimpleWidgets();
                         showUpdateMsg();
+                        // Self-heal stale card entries: a course Canvas no longer shows as a
+                        // card should not linger in the Cards menu or the GPA calculator.
+                        if (options.card_method_dashboard === true) {
+                            getCardsFromDashboard().catch(() => {});
+                        }
                     }
                 }
 
@@ -3122,8 +3127,48 @@ async function getCardColors() {
         : (apiColors["course_" + card.href.split("courses/")[1]] || "#ffffff"));
 }
 
-function getCardsFromDashboard() {
+// How long the dashboard must hold still before its card list is trusted for pruning.
+const CARD_PRUNE_SETTLE_MS = 400;
+
+// Course ids Canvas is currently showing as cards, or null when that list cannot be
+// trusted to be complete: no dashboard here, nothing rendered yet, a card without a
+// usable course link (mid-render), or the card limit reached (Canvas may hold back cards).
+function reliableDashboardCardIds(cardList) {
+    if (!document.querySelector("#DashboardCard_Container")) return null;
+    if (!cardList || cardList.length === 0) return null;
+    if (cardList.length >= (options["card_limit"] || 25)) return null;
+    const ids = new Set();
+    for (const card of cardList) {
+        const href = card.querySelector(".ic-DashboardCard__link")?.getAttribute("href") || "";
+        const match = href.match(/courses\/(\d+)/);
+        if (!match) return null;
+        ids.add(match[1]);
+    }
+    return ids.size === cardList.length ? ids : null;
+}
+
+function sameCardIdSet(a, b) {
+    if (!a || !b || a.size !== b.size) return false;
+    for (const id of a) {
+        if (!b.has(id)) return false;
+    }
+    return true;
+}
+
+async function getCardsFromDashboard() {
     console.log("getting cards from dashboard")
+    // Two agreeing scans, CARD_PRUNE_SETTLE_MS apart, are the only state in which the card
+    // list is trusted to have settled: Canvas draws cards progressively, and pruning against
+    // a half-rendered list threw away the custom names, images, links and GPA data of cards
+    // it had not drawn yet (see the note further down).
+    const firstIds = reliableDashboardCardIds(document.querySelectorAll(".ic-DashboardCard"));
+    let pruneIds = null;
+    if (firstIds) {
+        await new Promise(resolve => setTimeout(resolve, CARD_PRUNE_SETTLE_MS));
+        const settledIds = reliableDashboardCardIds(document.querySelectorAll(".ic-DashboardCard"));
+        if (sameCardIdSet(firstIds, settledIds)) pruneIds = settledIds;
+    }
+
     const dashboard_cards = document.querySelectorAll(".ic-DashboardCard");
     return new Promise(resolve => {
     chrome.storage.sync.get(["custom_cards", "custom_cards_2", "custom_cards_3"], storage => {
@@ -3176,11 +3221,22 @@ function getCardsFromDashboard() {
 
             if (count === 0) return;
 
-            // Card entries are never deleted from the DOM here. The dashboard can be
-            // mid-render or show fewer cards than the user has (card limit, hidden
-            // sections), and deleting the "missing" ones threw away their custom names,
-            // images, links and GPA data. Stale entries are pruned by getCards() below,
-            // which works from the full course list instead.
+            // Extras: entries for courses Canvas no longer shows as cards (unfavorited,
+            // dropped from a term, or left over from the API path in getCards(), which
+            // stores every enrollment). Only pruned on a settled, complete card list, so a
+            // mid-render dashboard can never delete a card's custom names, images, links or
+            // GPA data. Entries cached for another Canvas instance are never touched.
+            if (pruneIds) {
+                Object.keys(cards).forEach(key => {
+                    if (pruneIds.has(String(key))) return;
+                    if (cards_3[key] && cards_3[key].url !== domain) return;
+                    console.log("Pruning stale card " + key + " from custom_cards...", cards[key]);
+                    delete cards[key];
+                    if (cards_2[key]) delete cards_2[key];
+                    if (cards_3[key]) delete cards_3[key];
+                    newCards = true;
+                });
+            }
 
         } catch (e) {
             console.log("Error getting dashboard cards\n", e);
@@ -4740,18 +4796,35 @@ function crStreakSave() {
     }, 1500);
 }
 
+// End of the local day that contains `value`, as a timestamp (its next midnight).
+function crStreakDayEnd(value) {
+    const d = new Date(value instanceof Date ? value.getTime() : value);
+    if (Number.isNaN(d.getTime())) return 0;
+    d.setHours(24, 0, 0, 0);
+    return d.getTime();
+}
+
 // Collapse planner items into per-day totals, settle any past day we can now judge, and
 // leave today live so the card can show progress and risk.
-function crStreakApplyItems(state, items, now) {
+//
+// `dataFetchedAt` is when the planner snapshot behind `items` was fetched. A past day can
+// only be judged by a snapshot newer than the end of that day.
+function crStreakApplyItems(state, items, now, dataFetchedAt = 0) {
     const todayKey = crStreakDayKey(now);
     const byDay = new Map();
     for (const item of items || []) {
         if (!crStreakIsOwnWork(item)) continue;
+        // Work the teacher excused is no longer owed, so it cannot break a day.
+        if (item.submissions?.excused === true) continue;
         const key = crStreakDayKey(plannerItemDate(item) || "");
         if (!key) continue;
-        const day = byDay.get(key) || { total: 0, done: 0 };
+        const day = byDay.get(key) || { total: 0, done: 0, late: 0 };
         day.total++;
-        if (crStreakItemDone(item)) day.done++;
+        if (crStreakItemDone(item)) {
+            day.done++;
+            // Canvas' own late flag: it was submitted, but after the due date.
+            if (item.submissions?.late === true) day.late++;
+        }
         byDay.set(key, day);
     }
 
@@ -4759,8 +4832,10 @@ function crStreakApplyItems(state, items, now) {
 
     // Settle every past day since the streak started, not only the days that happen to
     // have items: a day with nothing due has to be recorded as passing, otherwise the
-    // walk-back below would stop at the first empty weekend. "missed" is sticky, so
-    // finishing something late never rewrites history - that is the point of a streak.
+    // walk-back below would stop at the first empty weekend. A settled "missed" is not
+    // re-judged from a fresh snapshot, so finishing something late never rewrites history -
+    // that is the point of a streak. The only repair below is work Canvas itself says was
+    // handed in on time.
     //
     // Skipped entirely when we have neither items nor history (a failed planner fetch on a
     // fresh install would otherwise pass every day and invent a streak).
@@ -4775,9 +4850,25 @@ function crStreakApplyItems(state, items, now) {
             const key = crStreakDayKey(cursor);
             if (!key || key >= todayKey || key < state.startedOn) break;
             if (state.days[key]) continue;
+            // Never judge a day from a snapshot taken before that day had ended: the cache
+            // can be hours old, and the incomplete picture marked work that had in fact
+            // been submitted just before midnight as missed - permanently, because
+            // "missed" is sticky. Older days ended before the snapshot, so keep walking.
+            if (dataFetchedAt && crStreakDayEnd(cursor) > dataFetchedAt) continue;
             const counts = byDay.get(key) || { total: 0, done: 0 };
             state.days[key] = counts.total === 0 || counts.done === counts.total ? "done" : "missed";
         }
+
+        // A day recorded as missed can simply be wrong: it was settled from a stale snapshot
+        // before the work that completed it had been fetched. Repair it only when everything
+        // due that day is now in and Canvas does not call any of it late - work handed in
+        // after the deadline keeps the day broken, which is the point of a streak.
+        Object.keys(state.days).forEach(key => {
+            if (state.days[key] !== "missed") return;
+            const counts = byDay.get(key);
+            if (!counts || counts.total === 0 || counts.done !== counts.total || counts.late > 0) return;
+            state.days[key] = "done";
+        });
     }
 
     // Today is authoritative, and recorded as soon as it is satisfied so a closed tab
@@ -4925,10 +5016,11 @@ function crStreakRender(location) {
     const card = crStreakCard(host);
     if (!card) return;
 
-    Promise.all([assignments, crStreakLoad()]).then(([items, state]) => {
+    Promise.all([assignments, crStreakLoad(), readPlannerCache()]).then(([items, state, cache]) => {
         if (!card.isConnected) return;
         const now = new Date();
-        const info = crStreakApplyItems(state, items, now);
+        // Planner snapshots carry their fetch time; without one, judge days as before.
+        const info = crStreakApplyItems(state, items, now, cache?.refreshedAt || 0);
         const streak = crStreakLength(state, info.today, now);
         if (streak > state.best) state.best = streak;
         if (crStreakTierUp(state, crStreakTier(streak))) crStreakCelebrate(card);
@@ -7417,6 +7509,20 @@ function getNavBadgeCount(item) {
     return Number.isFinite(count) && count > 0 ? count : 0;
 }
 
+// Canvas Mail Refined tracks read state locally (the Conversations API regularly
+// keeps reporting opened conversations as unread) and publishes the corrected
+// unread count on <html>. The sidebar dot prefers it so it matches the mail UI.
+function getMailUnreadOverride() {
+    try {
+        const raw = document.documentElement.dataset.crMailUnread;
+        if (raw === undefined || raw === null || raw === "") return null;
+        const count = parseInt(raw, 10);
+        return Number.isFinite(count) && count >= 0 ? count : null;
+    } catch (_) {
+        return null;
+    }
+}
+
 function addSidebarButtonBadge(button, count) {
     if (!button) return;
     button.querySelector(".better-sidebar-badge")?.remove();
@@ -7430,12 +7536,16 @@ function addSidebarButtonBadge(button, count) {
 
 // Re-read nav badges: Canvas loads unread counts after render, so build-time dots go stale.
 function syncSidebarBadges() {
+    const mailUnread = getMailUnreadOverride();
     document.querySelectorAll(".better-sidebar-btn").forEach(button => {
         const navId = button.dataset.navItemId;
         if (!navId) return;
         const navItem = document.getElementById(navId);
         if (!navItem) return;
-        addSidebarButtonBadge(button, getNavBadgeCount(navItem));
+        const count = navId === "global_nav_conversations_link" && mailUnread !== null
+            ? mailUnread
+            : getNavBadgeCount(navItem);
+        addSidebarButtonBadge(button, count);
     });
 }
 
@@ -7446,6 +7556,12 @@ function scheduleSidebarBadgeSync() {
         syncSidebarBadges();
     }, 100);
 }
+
+// canvas-mail.js announces its locally corrected unread count (reading a
+// conversation, marking one unread, a refresh landing); keep the dot in step.
+try {
+    document.addEventListener("cr-mail-unread-count", scheduleSidebarBadgeSync);
+} catch (_) { /* no document yet */ }
 
 // Keep the sidebar dots in sync with the nav badges.
 function watchSidebarBadges() {
@@ -14371,7 +14487,8 @@ const GA_FIT_Y_KEY = "grade_analytics_fit_y";
 
 async function getGradeAnalyticsFitY() {
     const result = await chrome.storage.local.get(GA_FIT_Y_KEY);
-    return result[GA_FIT_Y_KEY] ?? false;
+    // On by default: the line chart scales to the data until the user turns it off.
+    return result[GA_FIT_Y_KEY] ?? true;
 }
 
 function setGradeAnalyticsFitY(fit) {
@@ -14403,7 +14520,7 @@ function saveGaCalcSettings() {
 
 let gaObserver = null;
 let gaOpen = false;          // panel open on this page view
-let gaFitY = false;         // scale the line chart Y axis to fit the data
+let gaFitY = true;          // scale the line chart Y axis to fit the data
 let gaImagineIf = false;    // per page view only
 let gaScenario = null;      // imagine-if working copy of groups + assignments
 let gaIfCounter = 0;         // unique ids for user-added groups/assignments

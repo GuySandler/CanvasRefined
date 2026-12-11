@@ -18,13 +18,22 @@ top-level names would collide with content.js' globals.
     const LIST_PER_PAGE = 30;
     const LIST_INITIAL_RENDER = 20;
     const LIST_RENDER_STEP = 10;
+    // The whole mailbox is mirrored into the cache once, then kept fresh with a
+    // cheap first-page poll plus an occasional resync. 50 per page keeps the
+    // full pull to a handful of requests without hammering Canvas.
+    const FULL_SYNC_PER_PAGE = 50;
+    const FULL_SYNC_MAX_PAGES = 40;
+    const FULL_RESYNC_MS = 20 * 60 * 1000;
+    const AUTO_REFRESH_MS = 4 * 60 * 1000;
+    const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
     const SELF_TTL_MS = 60 * 60 * 1000;
     const CACHE_PREFIX = "canvas_mail_cache_v1_";
     const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+    const READ_STORE_PREFIX = "canvas_mail_read_v1_";
+    const READ_STORE_TTL_MS = 45 * 24 * 60 * 60 * 1000;
 
     const FOLDERS = [
         { id: "inbox", label: "Inbox", icon: "inbox" },
-        { id: "unread", label: "Unread", icon: "dot" },
         { id: "starred", label: "Starred", icon: "star" },
         { id: "sent", label: "Sent", icon: "send" },
         { id: "archived", label: "Archived", icon: "archive" },
@@ -32,7 +41,14 @@ top-level names would collide with content.js' globals.
 
     // API scopes. The inbox has no scope on purpose: the index default is every
     // non-archived conversation, which is what an inbox should show.
-    const FOLDER_SCOPES = { inbox: null, unread: "unread", starred: "starred", sent: "sent", archived: "archived" };
+    const FOLDER_SCOPES = { inbox: null, starred: "starred", sent: "sent", archived: "archived" };
+
+    // Inbox groupings, in the order they are drawn.
+    const SECTIONS = [
+        { id: "unread", key: "mail_section_unread", label: "Unread" },
+        { id: "week", key: "mail_section_week", label: "This week" },
+        { id: "earlier", key: "mail_section_earlier", label: "Earlier" },
+    ];
 
     const state = {
         ready: false,
@@ -47,7 +63,18 @@ top-level names would collide with content.js' globals.
         listNextUrl: null,
         listRenderLimit: LIST_INITIAL_RENDER,
         listLoadingMore: false,
+        listComplete: false,
+        listSyncing: false,
+        listSyncGen: 0,
+        listSyncFolder: "",
+        listFetchedAt: 0,
         listGen: 0,
+        unreadIds: null,
+        readOverrides: new Map(),
+        readStoreKey: "",
+        readStoreLoaded: false,
+        readStoreTimer: 0,
+        readPushing: false,
         search: "",
         context: "",
         unreadCount: null,
@@ -106,6 +133,8 @@ top-level names would collide with content.js' globals.
     let recipientTimer = 0;
     let replyRecipientTimer = 0;
     let replyRecipientGen = 0;
+    const readPushQueue = new Map();
+    const haystackCache = new WeakMap();
 
     // ---------------------------------------------------------------------
     // Small helpers
@@ -367,8 +396,30 @@ top-level names would collide with content.js' globals.
         return (first && first.avatar_url) || "";
     }
 
+    function convTimestamp(conv) {
+        if (!conv) return 0;
+        const raw = conv.last_message_at || conv.start_at || conv.created_at || null;
+        const time = raw ? new Date(raw).getTime() : 0;
+        return Number.isFinite(time) ? time : 0;
+    }
+
+    function sortNewestFirst(list) {
+        return list.slice().sort((a, b) => convTimestamp(b) - convTimestamp(a));
+    }
+
+    // Locally remembered read state wins over Canvas' own workflow_state while no
+    // newer message has arrived: the API regularly keeps reporting a
+    // conversation as unread after it was opened (and sometimes keeps counting
+    // it in unread_count), which is what made rows and badges disagree.
     function isUnread(conv) {
-        return !!conv && conv.workflow_state === "unread";
+        if (!conv) return false;
+        const override = readOverrideFor(conv);
+        if (override) return override === "unread";
+        return (conv.serverWorkflowState || conv.workflow_state) === "unread";
+    }
+
+    function isArchived(conv) {
+        return !!conv && (conv.serverWorkflowState || conv.workflow_state) === "archived";
     }
 
     function hasAttachments(conv) {
@@ -693,7 +744,9 @@ top-level names would collide with content.js' globals.
         const blur = cs.backdropFilter && cs.backdropFilter !== "none" ? cs.backdropFilter : "none";
         root.style.setProperty("backdrop-filter", blur, "important");
         root.style.setProperty("-webkit-backdrop-filter", blur, "important");
-        if (cs.borderRadius && cs.borderRadius !== "0px") root.style.setProperty("border-radius", cs.borderRadius, "important");
+        // The overlay is the whole mail surface: no rounded corners, even when
+        // Canvas' own content column is rounded by a theme.
+        root.style.setProperty("border-radius", "0px", "important");
     }
 
     function refreshMailChrome() {
@@ -825,6 +878,7 @@ top-level names would collide with content.js' globals.
         state.staggerPlayed = false;
         applyMailAnimation();
         document.addEventListener("keydown", onKeydown, true);
+        document.addEventListener("visibilitychange", onVisibilityChange);
         start();
         renderAll();
         positionMailOverContent();
@@ -854,6 +908,7 @@ top-level names would collide with content.js' globals.
         }
         stopGeometryWatch();
         document.removeEventListener("keydown", onKeydown, true);
+        document.removeEventListener("visibilitychange", onVisibilityChange);
         mounted = false;
         if (!root) return;
         try { root.remove(); } catch (_) { /* already gone */ }
@@ -885,11 +940,26 @@ top-level names would collide with content.js' globals.
         }
     }
 
+    // Coming back to the tab is the moment the cached list is most likely stale.
+    function onVisibilityChange() {
+        if (document.hidden || !mounted) return;
+        flushReadPushes();
+        if (Date.now() - (state.lastRefreshAt || 0) > AUTO_REFRESH_MS) refreshCurrentFolder();
+    }
+
     function startUnreadTimer() {
         clearInterval(unreadTimer);
         unreadTimer = setInterval(() => {
             if (document.hidden || !mounted) return;
             loadUnreadCount();
+            flushReadPushes();
+            // Keep the cache warm without refetching everything: a silent folder
+            // refresh merges the newest page and only re-walks the mailbox when
+            // the cache is old.
+            if (!state.listLoading && !state.listSyncing && !state.compose &&
+                Date.now() - (state.lastRefreshAt || 0) > AUTO_REFRESH_MS) {
+                loadFolder(state.folder, { silent: state.list.length > 0, keepFilters: true });
+            }
         }, 120 * 1000);
         clearInterval(refreshAgeTimer);
         refreshAgeTimer = setInterval(updateRefreshAge, 10000);
@@ -900,6 +970,7 @@ top-level names would collide with content.js' globals.
         if (state.ready) {
             loadUnreadCount();
             loadFolder(state.folder);
+            flushReadPushes();
             const deepId = idFromLocation();
             if (deepId) openConversationById(deepId, true);
             return;
@@ -910,9 +981,14 @@ top-level names would collide with content.js' globals.
         (async () => {
             await ensureSelfId();
             if (!mounted) return;
+            // Read state is keyed per user, so it is loaded once the self id is known.
+            // A stalled storage read must not hold the inbox back.
+            await Promise.race([loadReadStore(), new Promise((resolve) => setTimeout(resolve, 1200))]);
+            if (!mounted) return;
             loadUnreadCount();
             await loadFolder(state.folder);
             if (!mounted) return;
+            flushReadPushes();
             const deepId = idFromLocation();
             if (deepId) openConversationById(deepId, true);
         })();
@@ -986,9 +1062,9 @@ top-level names would collide with content.js' globals.
         const folders = FOLDERS.map((folder) => {
             const active = state.folder === folder.id ? " is-active" : "";
             let count = "";
-            if (folder.id === "inbox" || folder.id === "unread") {
-                const n = Number(state.unreadCount);
-                if (Number.isFinite(n) && n > 0) count = `<span class="cr-mail-count">${n > 99 ? "99+" : n}</span>`;
+            if (folder.id === "inbox") {
+                const n = unreadTotal();
+                if (n > 0) count = `<span class="cr-mail-count">${n > 99 ? "99+" : n}</span>`;
             }
             return `
                 <button type="button" class="cr-mail-folder${active}" data-action="folder" data-folder="${folder.id}" ${state.folder === folder.id ? 'aria-current="page"' : ""}>
@@ -998,9 +1074,8 @@ top-level names would collide with content.js' globals.
                 </button>`;
         }).join("");
 
-        // Course/group chips come from the conversations currently loaded. The
-        // Active-only switch keeps concluded courses and old groups out of the
-        // filter list; direct conversations have no context and stay untouched.
+        // Course/group chips come from every cached conversation (not just the
+        // rows currently rendered), so filtering reaches the whole mailbox.
         const allContexts = Array.from(new Set(state.list.map((conv) => conv.context_name).filter(Boolean))).sort();
         const contextCodes = new Map();
         state.list.forEach((conv) => {
@@ -1039,6 +1114,7 @@ top-level names would collide with content.js' globals.
             ${contextHtml}
         `;
         const toggleInput = rail.querySelector("#cr-mail-active-only");
+        publishUnreadCount();
         if (toggleInput) {
             toggleInput.addEventListener("change", () => {
                 state.activeContextsOnly = toggleInput.checked;
@@ -1114,28 +1190,104 @@ top-level names would collide with content.js' globals.
     // ---------------------------------------------------------------------
     // Conversation list
     // ---------------------------------------------------------------------
-    function folderUrl(folder) {
+    function folderUrl(folder, perPage) {
         const params = new URLSearchParams();
-        params.set("per_page", String(LIST_PER_PAGE));
+        params.set("per_page", String(perPage || LIST_PER_PAGE));
         params.append("include[]", "participant_avatars");
         const scope = FOLDER_SCOPES[folder];
         if (scope) params.set("scope", scope);
         return domain() + "/api/v1/conversations?" + params.toString();
     }
 
-    function visibleConversations() {
-        const query = state.search.trim().toLowerCase();
-        return state.list.filter((conv) => {
-            if (state.context && conv.context_name !== state.context) return false;
-            if (!query) return true;
-            const haystack = [
-                conv.subject,
-                conv.last_message,
-                conv.context_name,
-                ...participantsOf(conv).map(personName),
-            ].join(" ").toLowerCase();
-            return haystack.includes(query);
+    // Fresh rows win, rows the server did not return stay (a page never covers
+    // the whole mailbox), and the result is always newest first.
+    function mergeConversations(cached, fresh) {
+        const byId = new Map();
+        (cached || []).forEach((conv) => {
+            if (conv && conv.id !== undefined) byId.set(Number(conv.id), conv);
         });
+        (fresh || []).forEach((conv) => {
+            if (!conv || conv.id === undefined) return;
+            const id = Number(conv.id);
+            const previous = byId.get(id);
+            const next = previous ? { ...previous, ...conv } : conv;
+            // workflow_state on an API row is Canvas' own answer; it is kept aside
+            // so a locally remembered read state can expire without losing it.
+            if (conv.workflow_state !== undefined) next.serverWorkflowState = conv.workflow_state;
+            byId.set(id, next);
+        });
+        return sortNewestFirst(Array.from(byId.values()));
+    }
+
+    function applyLocalOverrides(list) {
+        applyWorkflowOverrides(list);
+        applyReadOverrides(list);
+    }
+
+    // Keywords are matched one by one (all of them must hit) across the people,
+    // subject, preview and course of every cached conversation, so a search
+    // covers the whole mailbox instead of only the rendered rows.
+    function searchTokens() {
+        return String(state.search || "")
+            .toLowerCase()
+            .split(/\s+/)
+            .map((token) => token.replace(/^["'“”‘’(\[]+|["'“”‘’.,;:!?)\]]+$/g, ""))
+            .filter(Boolean);
+    }
+
+    function conversationHaystack(conv) {
+        let text = haystackCache.get(conv);
+        if (text !== undefined) return text;
+        text = [
+            conv.subject,
+            conv.last_message,
+            conv.context_name,
+            ...participantsOf(conv).map(personName),
+        ].filter(Boolean).join(" \n ").toLowerCase();
+        haystackCache.set(conv, text);
+        return text;
+    }
+
+    function sectionOf(conv) {
+        if (isUnread(conv)) return "unread";
+        const time = convTimestamp(conv);
+        return time && Date.now() - time <= WEEK_MS ? "week" : "earlier";
+    }
+
+    // Search results are a flat newest-first list; everywhere else the inbox is
+    // split into unread / this week / earlier, each newest first.
+    function listEntries() {
+        const tokens = searchTokens();
+        const filtered = state.list.filter((conv) => {
+            if (!conv) return false;
+            if (state.context && conv.context_name !== state.context) return false;
+            if (!tokens.length) return true;
+            const haystack = conversationHaystack(conv);
+            return tokens.every((token) => haystack.includes(token));
+        });
+        const newest = sortNewestFirst(filtered);
+        if (tokens.length) return newest.map((conv) => ({ conv, section: "" }));
+        const buckets = new Map(SECTIONS.map((section) => [section.id, []]));
+        newest.forEach((conv) => buckets.get(sectionOf(conv)).push(conv));
+        const out = [];
+        SECTIONS.forEach((section) => {
+            buckets.get(section.id).forEach((conv) => out.push({ conv, section: section.id }));
+        });
+        return out;
+    }
+
+    function visibleConversations() {
+        return listEntries().map((entry) => entry.conv);
+    }
+
+    function sectionHeadHtml(id, count) {
+        const section = SECTIONS.find((item) => item.id === id);
+        if (!section) return "";
+        return `
+            <div class="cr-mail-section cr-mail-section-${esc(id)}" role="presentation">
+                <span class="cr-mail-section-label">${esc(t(section.key, section.label))}</span>
+                <span class="cr-mail-section-count">${count}</span>
+            </div>`;
     }
 
     function listRow(conv) {
@@ -1168,7 +1320,8 @@ top-level names would collide with content.js' globals.
         const listEl = root.querySelector("#cr-mail-list");
         const titleEl = root.querySelector("#cr-mail-list-title");
         if (!listEl || !titleEl) return;
-        const visible = visibleConversations();
+        const entries = listEntries();
+        const visible = entries.map((entry) => entry.conv);
         const folderName = folderLabel(state.folder);
         const scopeNote = state.context
             ? `<button type="button" class="cr-mail-title-chip" data-action="context" data-context="${esc(state.context)}" title="${esc(t("mail_clear_filter", "Clear filter"))}">${esc(state.context)} <span aria-hidden="true">${icon("close", 11)}</span></button>`
@@ -1176,7 +1329,7 @@ top-level names would collide with content.js' globals.
 
         titleEl.innerHTML = `
             <span class="cr-mail-title-text">${esc(folderName)}</span>
-            <span class="cr-mail-title-count">${state.listLoaded ? visible.length + (state.listHasMore ? "+" : "") : ""}</span>
+            <span class="cr-mail-title-count">${state.listLoaded ? visible.length + (state.listComplete ? "" : "+") : ""}</span>
             ${scopeNote}
             <span class="cr-mail-list-title-actions">
                 <span class="cr-mail-refresh-age" id="cr-mail-refresh-age" aria-live="polite"></span>
@@ -1220,13 +1373,32 @@ top-level names would collide with content.js' globals.
             return;
         }
 
-        const unlimited = !!(state.search.trim() || state.context);
-        const renderLimit = unlimited ? visible.length : Math.min(visible.length, state.listRenderLimit);
-        listEl.innerHTML = visible.slice(0, renderLimit).map(listRow).join("")
-            + (state.listLoadingMore
-                ? `<div class="cr-mail-list-more"><span class="cr-mail-spinner"></span>${esc(t("mail_loading_more", "Loading more…"))}</div>`
-                : "");
-        if (!unlimited && state.listRenderLimit < visible.length) {
+        // Search and filter results stream in exactly like the normal list:
+        // the first rows render immediately and more are appended as the pane is
+        // scrolled, instead of dumping every match into the DOM at once.
+        const renderLimit = Math.min(visible.length, state.listRenderLimit);
+        const sectionCounts = new Map();
+        entries.forEach((entry) => {
+            if (!entry.section) return;
+            sectionCounts.set(entry.section, (sectionCounts.get(entry.section) || 0) + 1);
+        });
+        let html = "";
+        let lastSection = null;
+        let rendered = 0;
+        for (const entry of entries) {
+            if (rendered >= renderLimit) break;
+            if (entry.section && entry.section !== lastSection) {
+                lastSection = entry.section;
+                html += sectionHeadHtml(entry.section, sectionCounts.get(entry.section) || 0);
+            }
+            html += listRow(entry.conv);
+            rendered++;
+        }
+        if (state.listLoadingMore || (state.listSyncing && rendered >= renderLimit && rendered < visible.length)) {
+            html += `<div class="cr-mail-list-more"><span class="cr-mail-spinner"></span>${esc(t("mail_loading_more", "Loading more…"))}</div>`;
+        }
+        listEl.innerHTML = html;
+        if (state.listRenderLimit < visible.length) {
             requestAnimationFrame(() => {
                 if (root && listEl.isConnected && listEl.scrollHeight <= listEl.clientHeight + 8) {
                     state.listRenderLimit = visible.length;
@@ -1244,6 +1416,9 @@ top-level names would collide with content.js' globals.
             renderList();
             return;
         }
+        // The background sync walks the remaining pages on its own; two pagers at
+        // once would show the same conversation twice.
+        if (state.listSyncing || state.listComplete) return;
         if (!state.listNextUrl) return;
         const gen = state.listGen;
         state.listLoadingMore = true;
@@ -1251,14 +1426,19 @@ top-level names would collide with content.js' globals.
         try {
             const page = await fetchConversationPage(state.listNextUrl);
             if (gen !== state.listGen) return;
-            const more = page.items;
-            applyWorkflowOverrides(more);
-            state.list = state.list.concat(more);
+            state.list = mergeConversations(state.list, page.items);
+            applyLocalOverrides(state.list);
             state.listNextUrl = page.next || null;
             state.listHasMore = !!page.next;
+            if (!page.next) state.listComplete = true;
             // Keep at most ten loaded-but-hidden rows after a new page arrives.
             state.listRenderLimit = Math.max(state.listRenderLimit, state.list.length - 10);
-            writeMailCache("list_" + state.folder, state.list, { hasMore: state.listHasMore, next: state.listNextUrl });
+            refreshUnreadIndex();
+            writeMailCache("list_" + state.folder, state.list, {
+                hasMore: state.listHasMore,
+                next: state.listNextUrl,
+                complete: state.listComplete,
+            });
         } catch (error) {
             showToast((error && error.message) || t("mail_load_failed", "Couldn't load your mail"), "error");
         } finally {
@@ -1308,6 +1488,11 @@ top-level names would collide with content.js' globals.
         showToast(t("mail_cache_cleared", "Canvas Mail Refined cache cleared"));
     }
 
+    // The list pane keeps its progressive rendering (only the first rows are in
+    // the DOM), but the whole folder is cached: the first visit pulls every page
+    // into storage, later visits paint from that cache and just merge a fresh
+    // first page on top. Search, course filters and the unread badge therefore
+    // see every conversation instead of only the rendered ones.
     async function loadFolder(folder, options) {
         const silent = !!(options && options.silent);
         const keepFilters = !!(options && options.keepFilters);
@@ -1320,18 +1505,28 @@ top-level names would collide with content.js' globals.
         }
         state.listError = "";
         state.listLoading = true;
+        // The unread index belongs to the inbox; other folders reuse the last one
+        // so the badge does not fall back to Canvas' (possibly stale) counter.
+        if (folder === "inbox") state.unreadIds = null;
         const gen = ++state.listGen;
+        // Any sync started for the previous folder/refresh is invalidated here; it
+        // bails out at its next checkpoint instead of clearing the flag below.
+        state.listSyncGen++;
+        state.listSyncing = false;
         if (!silent) {
             const cached = await readMailCache("list_" + folder);
             if (gen !== state.listGen) return;
             if (cached && Array.isArray(cached.data)) {
-                state.list = cached.data;
-                applyWorkflowOverrides(state.list);
+                state.list = sortNewestFirst(cached.data.slice());
+                applyLocalOverrides(state.list);
+                state.listComplete = !!cached.complete;
+                state.listFetchedAt = cached.at || 0;
                 state.listNextUrl = cached.next || null;
-                state.listHasMore = !!state.listNextUrl;
+                state.listHasMore = !state.listComplete && !!state.listNextUrl;
                 state.listRenderLimit = LIST_INITIAL_RENDER;
                 state.listLoaded = true;
                 state.lastRefreshAt = cached.at;
+                refreshUnreadIndex();
                 if (state.animStagger && !state.staggerPlayed) {
                     state.staggerPlayed = true;
                     applyMailAnimation();
@@ -1340,6 +1535,7 @@ top-level names would collide with content.js' globals.
                 state.list = [];
                 state.listHasMore = false;
                 state.listNextUrl = null;
+                state.listComplete = false;
                 state.listRenderLimit = LIST_INITIAL_RENDER;
                 state.listLoaded = false;
             }
@@ -1349,29 +1545,37 @@ top-level names would collide with content.js' globals.
         renderList();
         updateRefreshAge();
         try {
-            const page = await fetchConversationPage(folderUrl(folder));
+            const page = await fetchConversationPage(folderUrl(folder, LIST_PER_PAGE));
             if (gen !== state.listGen) return;
-            const list = page.items;
-            applyWorkflowOverrides(list);
-            state.list = list;
+            state.list = mergeConversations(state.list, page.items);
+            applyLocalOverrides(state.list);
             state.listNextUrl = page.next || null;
             state.listHasMore = !!page.next;
+            if (!page.next) state.listComplete = true;
             state.listRenderLimit = Math.max(state.listRenderLimit, LIST_INITIAL_RENDER);
             state.listLoaded = true;
             state.lastRefreshAt = Date.now();
+            state.listFetchedAt = Date.now();
+            refreshUnreadIndex();
             updateRefreshAge();
             if (state.animStagger && !state.staggerPlayed) {
                 state.staggerPlayed = true;
                 applyMailAnimation();
             }
-            writeMailCache("list_" + folder, list, { hasMore: state.listHasMore, next: state.listNextUrl });
+            writeMailCache("list_" + folder, state.list, {
+                hasMore: state.listHasMore,
+                next: state.listNextUrl,
+                complete: state.listComplete,
+            });
             // Keep an open conversation in sync with the fresh row (star/unread state).
             if (state.openId) {
-                const row = list.find((conv) => conv.id === state.openId);
-                if (row && state.detail && state.detail.id === row.id) {
+                const row = state.list.find((conv) => Number(conv.id) === Number(state.openId));
+                if (row && state.detail && Number(state.detail.id) === Number(row.id)) {
                     state.detail = { ...row, messages: state.detail.messages, participants: state.detail.participants || row.participants };
                 }
             }
+            renderRail();
+            renderList();
         } catch (error) {
             if (gen !== state.listGen) return;
             state.listError = (error && error.message) || String(error);
@@ -1382,6 +1586,99 @@ top-level names would collide with content.js' globals.
                 renderList();
             }
         }
+        if (gen !== state.listGen) return;
+        const stale = Date.now() - (state.listFetchedAt || 0) > FULL_RESYNC_MS;
+        if (!state.listComplete || stale) syncFolderInBackground(folder, gen);
+    }
+
+    // Walks the remaining pages once and caches them. Pages are merged in as they
+    // arrive, and the final page prunes conversations the server no longer
+    // returns (archived or deleted elsewhere).
+    async function syncFolderInBackground(folder, gen) {
+        if (state.listSyncing) return;
+        const mySync = ++state.listSyncGen;
+        state.listSyncing = true;
+        state.listSyncFolder = folder;
+        const seen = new Map();
+        let next = folderUrl(folder, FULL_SYNC_PER_PAGE);
+        let pages = 0;
+        let complete = false;
+        const commit = () => {
+            const server = Array.from(seen.values());
+            const leftover = state.list.filter((conv) => conv && conv.id !== undefined && !seen.has(Number(conv.id)));
+            state.list = mergeConversations(complete ? server : server.concat(leftover), []);
+            applyLocalOverrides(state.list);
+            refreshUnreadIndex();
+            renderRail();
+            renderList();
+        };
+        try {
+            while (next && pages < FULL_SYNC_MAX_PAGES) {
+                const page = await fetchConversationPage(next);
+                if (state.listSyncGen !== mySync || gen !== state.listGen || state.folder !== folder || !mounted) return;
+                pages++;
+                page.items.forEach((conv) => {
+                    if (conv && conv.id !== undefined) seen.set(Number(conv.id), conv);
+                });
+                next = page.next || null;
+                complete = !next;
+                state.listComplete = complete;
+                state.listNextUrl = next;
+                state.listHasMore = !!next;
+                state.listFetchedAt = Date.now();
+                commit();
+                writeMailCache("list_" + folder, state.list, { next, hasMore: !!next, complete });
+            }
+            // Past the page cap the cache stays marked incomplete so the next
+            // visit continues instead of pretending everything is cached.
+            state.listComplete = complete;
+        } catch (_) {
+            /* keep whatever was merged; the next refresh retries */
+        } finally {
+            if (state.listSyncGen === mySync) {
+                state.listSyncing = false;
+                state.listSyncFolder = "";
+                if (gen === state.listGen && mounted) {
+                    renderRail();
+                    renderList();
+                }
+            }
+        }
+    }
+
+    // The badge number comes from the fully cached inbox when it is available so
+    // locally remembered read state is always taken into account; the server
+    // counter is only the fallback while the cache is still partial.
+    function refreshUnreadIndex() {
+        if (state.folder !== "inbox" || !state.listLoaded || !state.listComplete) return;
+        const ids = new Set();
+        state.list.forEach((conv) => {
+            if (!conv || isArchived(conv)) return;
+            if (isUnread(conv)) ids.add(Number(conv.id));
+        });
+        state.unreadIds = ids;
+    }
+
+    function unreadTotal() {
+        if (state.unreadIds) return state.unreadIds.size;
+        const count = Number(state.unreadCount);
+        return Number.isFinite(count) && count > 0 ? count : 0;
+    }
+
+    // content.js paints the Better Sidebar badge from the native Canvas counter;
+    // this publishes the locally corrected number so both agree. Nothing is
+    // published before the first count is known, so the native badge is kept
+    // until there is something better to show.
+    function publishUnreadCount() {
+        const known = state.unreadIds !== null || (state.unreadCount !== null && Number.isFinite(Number(state.unreadCount)));
+        if (!known) return;
+        const count = Math.max(0, unreadTotal());
+        try {
+            if (document.documentElement.dataset.crMailUnread !== String(count)) {
+                document.documentElement.dataset.crMailUnread = String(count);
+                document.dispatchEvent(new CustomEvent("cr-mail-unread-count", { detail: { count } }));
+            }
+        } catch (_) { /* no DOM / no CustomEvent */ }
     }
 
     async function loadUnreadCount() {
@@ -1399,6 +1696,7 @@ top-level names would collide with content.js' globals.
     function refreshCurrentFolder() {
         loadUnreadCount();
         loadFolder(state.folder, { silent: state.list.length > 0, keepFilters: true });
+        flushReadPushes();
         if (state.openId) loadConversation(state.openId, { silent: true });
     }
 
@@ -1465,7 +1763,7 @@ top-level names would collide with content.js' globals.
         const previousScroll = sameConversation && previousThread ? previousThread.scrollTop : null;
         const wasAtBottom = !previousThread || (previousThread.scrollHeight - previousThread.scrollTop - previousThread.clientHeight) < 48;
         const unread = isUnread(conv);
-        const archived = conv.workflow_state === "archived";
+        const archived = isArchived(conv);
         const starred = !!conv.starred;
         const people = peopleSummary(conv);
         const messages = Array.isArray(conv.messages) ? conv.messages.slice().reverse() : [];
@@ -1664,6 +1962,7 @@ top-level names would collide with content.js' globals.
         if (optimisticRow && isUnread(optimisticRow)) {
             optimisticRow.workflow_state = "read";
             setWorkflowOverride(convId, "read");
+            rememberReadState(convId, "read", optimisticRow);
             if (state.unreadCount !== null) {
                 state.unreadCount = Math.max(0, Number(state.unreadCount) - 1);
             }
@@ -1708,6 +2007,7 @@ top-level names would collide with content.js' globals.
             state.detail = detail;
             if (!state.replyRecipients.length) state.replyRecipients = defaultReplyRecipients(detail);
             writeMailCache("detail_" + convId, detail);
+            const serverUnread = detail.workflow_state === "unread";
             const row = state.list.find((conv) => Number(conv.id) === convId);
             if (row) {
                 const wasUnread = isUnread(row);
@@ -1718,6 +2018,11 @@ top-level names would collide with content.js' globals.
             }
             detail.workflow_state = detail.workflow_state === "unread" ? "read" : detail.workflow_state;
             setWorkflowOverride(convId, "read");
+            // auto_mark_as_read does not always stick on Canvas' side: when the
+            // detail still reports unread the write is retried, and the local
+            // record keeps the row (and the badge) read either way.
+            if (serverUnread) queueReadPush(convId, "read");
+            rememberReadState(convId, "read", row || detail);
             updateRowReadDom(convId);
             // The row preview can change while reading a conversation another person
             // just replied to; fold the fresh counters back into the list.
@@ -1727,7 +2032,8 @@ top-level names would collide with content.js' globals.
                 row.last_message_at = detail.last_message_at;
                 row.starred = detail.starred;
             }
-            if (state.folder === "unread") loadFolder("unread", { silent: true, keepFilters: true });
+            refreshUnreadIndex();
+            publishUnreadCount();
         } catch (error) {
             if (gen !== state.detailGen) return;
             state.detailError = (error && error.message) || String(error);
@@ -1784,8 +2090,135 @@ top-level names would collide with content.js' globals.
                 state.workflowOverrides.delete(Number(conv.id));
                 return;
             }
+            if (conv.serverWorkflowState === undefined) conv.serverWorkflowState = conv.workflow_state;
             conv.workflow_state = override.state;
         });
+    }
+
+    // ---------------------------------------------------------------------
+    // Local read state (survives reloads and drives the sidebar badge)
+    // ---------------------------------------------------------------------
+    function readStoreKey() {
+        return READ_STORE_PREFIX + encodeURIComponent(location.origin) + "_" + (state.userId || "anon");
+    }
+
+    function pruneReadOverrides() {
+        const now = Date.now();
+        state.readOverrides.forEach((entry, id) => {
+            if (!entry || !entry.at || now - entry.at > READ_STORE_TTL_MS) state.readOverrides.delete(id);
+        });
+    }
+
+    function loadReadStore() {
+        if (state.readStoreLoaded) return Promise.resolve();
+        state.readStoreLoaded = true;
+        const key = readStoreKey();
+        state.readStoreKey = key;
+        return new Promise((resolve) => {
+            try {
+                chrome.storage.local.get(key, (stored) => {
+                    const entry = !chrome.runtime.lastError && stored && stored[key];
+                    const data = entry && entry.data;
+                    if (data && typeof data === "object") {
+                        Object.keys(data).forEach((id) => {
+                            const item = data[id];
+                            if (!item || !item.at || !item.state) return;
+                            state.readOverrides.set(Number(id), item);
+                        });
+                    }
+                    pruneReadOverrides();
+                    applyReadOverrides(state.list);
+                    refreshUnreadIndex();
+                    if (mounted) {
+                        renderRail();
+                        renderList();
+                    }
+                    resolve();
+                });
+            } catch (_) { resolve(); }
+        });
+    }
+
+    function saveReadStore() {
+        clearTimeout(state.readStoreTimer);
+        state.readStoreTimer = setTimeout(() => {
+            state.readStoreTimer = 0;
+            const data = {};
+            state.readOverrides.forEach((entry, id) => { data[id] = entry; });
+            try {
+                chrome.storage.local.set({ [readStoreKey()]: { at: Date.now(), data } });
+            } catch (_) { /* extension context gone */ }
+        }, 250);
+    }
+
+    function readOverrideFor(conv) {
+        if (!conv) return null;
+        const entry = state.readOverrides.get(Number(conv.id));
+        if (!entry || !entry.state) return null;
+        if (entry.state === "unread") return "unread";
+        // A message newer than the moment it was read means unread again.
+        const readAt = Number(entry.at) || 0;
+        return convTimestamp(conv) > readAt + 1000 ? null : "read";
+    }
+
+    function applyReadOverrides(list) {
+        (list || []).forEach((conv) => {
+            if (!conv) return;
+            // An archived conversation has no read/unread bit to show.
+            if (isArchived(conv)) return;
+            const override = readOverrideFor(conv);
+            if (!override) return;
+            if (conv.serverWorkflowState === undefined) conv.serverWorkflowState = conv.workflow_state;
+            conv.workflow_state = override;
+        });
+    }
+
+    // Remember a read/unread decision locally, nudge Canvas and keep the
+    // published (sidebar) unread count in step.
+    function rememberReadState(id, want, conv) {
+        const convId = Number(id);
+        if (!convId) return;
+        const row = conv || rowFor(convId) || detailFor(convId) || null;
+        state.readOverrides.set(convId, {
+            state: want === "unread" ? "unread" : "read",
+            at: Date.now(),
+            lastMessageAt: row ? (row.last_message_at || null) : null,
+        });
+        if (state.unreadIds) {
+            if (want === "unread") state.unreadIds.add(convId);
+            else state.unreadIds.delete(convId);
+        }
+        pruneReadOverrides();
+        saveReadStore();
+        publishUnreadCount();
+    }
+
+    // Canvas writes are retried a few times when they fail: an unread state that
+    // never reached the server is exactly what desyncs the badge.
+    function queueReadPush(id, want) {
+        const convId = Number(id);
+        if (!convId) return;
+        const previous = readPushQueue.get(convId);
+        readPushQueue.set(convId, { state: want === "unread" ? "unread" : "read", tries: (previous && previous.tries) || 0 });
+    }
+
+    async function flushReadPushes() {
+        if (!mounted || state.readPushing || !readPushQueue.size) return;
+        state.readPushing = true;
+        try {
+            for (const [id, entry] of Array.from(readPushQueue.entries())) {
+                try {
+                    await putConversation(id, [["conversation[workflow_state]", entry.state]]);
+                    readPushQueue.delete(id);
+                } catch (_) {
+                    const tries = (entry.tries || 0) + 1;
+                    if (tries >= 4) readPushQueue.delete(id);
+                    else readPushQueue.set(id, { ...entry, tries });
+                }
+            }
+        } finally {
+            state.readPushing = false;
+        }
     }
 
     function syncListSelection() {
@@ -1842,11 +2275,12 @@ top-level names would collide with content.js' globals.
     async function setWorkflow(id, workflow, options) {
         const row = rowFor(id);
         const detail = detailFor(id);
-        const previous = (detail && detail.workflow_state) || (row && row.workflow_state) || "read";
+        const previous = readOverrideFor(detail || row) || (detail && detail.workflow_state) || (row && row.workflow_state) || "read";
         const wasUnread = previous === "unread";
         const nowUnread = workflow === "unread";
         applyLocal(id, { workflow_state: workflow });
         setWorkflowOverride(id, workflow);
+        rememberReadState(id, workflow === "unread" ? "unread" : "read", row || detail);
         if (wasUnread !== nowUnread && state.unreadCount !== null) {
             state.unreadCount = Math.max(0, Number(state.unreadCount) + (nowUnread ? 1 : -1));
         }
@@ -1860,7 +2294,7 @@ top-level names would collide with content.js' globals.
                 else if (workflow === "unread") showToast(t("mail_marked_unread", "Marked as unread"));
             }
             const leaving = (workflow === "archived" && state.folder !== "archived") ||
-                (workflow === "read" && (state.folder === "unread" || state.folder === "archived"));
+                (workflow === "read" && state.folder === "archived");
             if (leaving && state.openId === Number(id)) {
                 state.openId = null;
                 state.detail = null;
@@ -1871,16 +2305,21 @@ top-level names would collide with content.js' globals.
             } else {
                 // Don't refetch right away: Canvas can still report the old
                 // workflow state for a moment and wipe the new unread dot.
-                writeMailCache("list_" + state.folder, state.list, { hasMore: state.listHasMore });
+                writeMailCache("list_" + state.folder, state.list, {
+                    hasMore: state.listHasMore,
+                    next: state.listNextUrl,
+                    complete: state.listComplete,
+                });
             }
+            refreshUnreadIndex();
+            publishUnreadCount();
             renderList();
             renderReader();
         } catch (error) {
-            applyLocal(id, { workflow_state: previous });
-            if (wasUnread !== nowUnread && state.unreadCount !== null) {
-                state.unreadCount = Math.max(0, Number(state.unreadCount) + (wasUnread ? 1 : -1));
-            }
-            renderRail();
+            // The local record stays: the badge and the row must not flip back to
+            // a state the user already chose. The write is retried in the
+            // background instead of being thrown away.
+            queueReadPush(id, workflow === "unread" ? "unread" : "read");
             renderList();
             renderReader();
             showToast((error && error.message) || t("mail_action_failed", "That didn't work. Try again."), "error");
@@ -1911,6 +2350,9 @@ top-level names would collide with content.js' globals.
             state.list = state.list.filter((conv) => Number(conv.id) !== Number(id));
             removeMailCache("detail_" + id);
             state.workflowOverrides.delete(Number(id));
+            state.readOverrides.delete(Number(id));
+            saveReadStore();
+            if (state.unreadIds) state.unreadIds.delete(Number(id));
             if (state.openId === Number(id)) {
                 state.openId = null;
                 state.detail = null;
@@ -1925,6 +2367,7 @@ top-level names would collide with content.js' globals.
             showToast(t("mail_deleted", "Conversation deleted"));
             loadUnreadCount();
             loadFolder(state.folder, { silent: true, keepFilters: true });
+            publishUnreadCount();
         } catch (error) {
             showToast((error && error.message) || t("mail_action_failed", "That didn't work. Try again."), "error");
         }
@@ -2928,7 +3371,7 @@ top-level names would collide with content.js' globals.
             case "archive": {
                 event.preventDefault();
                 const conv = detailFor(target.dataset.id) || rowFor(target.dataset.id);
-                if (conv) setWorkflow(target.dataset.id, conv.workflow_state === "archived" ? "read" : "archived");
+                if (conv) setWorkflow(target.dataset.id, isArchived(conv) ? "read" : "archived");
                 break;
             }
             case "delete": {
@@ -2970,12 +3413,16 @@ top-level names would collide with content.js' globals.
 
     function onInput(event) {
         if (event.target && event.target.id === "cr-mail-search") {
-            state.search = event.target.value;
+            const next = event.target.value;
+            const changed = next !== state.search;
+            state.search = next;
             clearTimeout(listSearchTimer);
             listSearchTimer = setTimeout(() => {
-                const scrollTop = root && root.querySelector("#cr-mail-list") ? root.querySelector("#cr-mail-list").scrollTop : 0;
-                renderList();
+                // A new query starts the progressive render over from the top.
+                if (changed) state.listRenderLimit = LIST_INITIAL_RENDER;
                 const listEl = root && root.querySelector("#cr-mail-list");
+                const scrollTop = changed ? 0 : (listEl ? listEl.scrollTop : 0);
+                renderList();
                 if (listEl) listEl.scrollTop = scrollTop;
             }, 90);
         }
@@ -3005,6 +3452,11 @@ top-level names would collide with content.js' globals.
         index = Math.max(0, Math.min(visible.length - 1, index + delta));
         const conv = visible[index];
         if (!conv) return;
+        // Keyboard movement can walk past the rows that are rendered so far.
+        if (index + 1 > state.listRenderLimit) {
+            state.listRenderLimit = Math.min(visible.length, index + 1);
+            renderList();
+        }
         openConversationById(conv.id, true);
         requestAnimationFrame(() => {
             const row = root && root.querySelector('.cr-mail-row[data-id="' + conv.id + '"]');

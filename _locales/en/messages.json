@@ -2619,6 +2619,15 @@
     "mail_searching": {
         "message": "Searching…"
     },
+    "mail_section_earlier": {
+        "message": "Earlier"
+    },
+    "mail_section_unread": {
+        "message": "Unread"
+    },
+    "mail_section_week": {
+        "message": "This week"
+    },
     "mail_send": {
         "message": "Send"
     },

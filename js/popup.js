@@ -377,7 +377,8 @@ const defaultOptions = {
         "custom_font": { "link": "", "family": "" },
         "custom_font_skip_p": false,
         "hover_preview": true,
-        "full_width": null,
+        // On by default: Canvas caps content width, the fix un-caps it.
+        "full_width": true,
         "remlogo": null,
         "gpa_calc_bounds": {
             "A+": { "cutoff": 97, "gpa": 4.0 },
@@ -415,9 +416,11 @@ const defaultOptions = {
         "cr_anim_heatmap_in": false,
         "cr_anim_popup_in": false,
         "cr_anim_stagger": false,
+        "grade_analytics": true,
         "grade_analytics_zones": false,
         "quiz_safe_mode": false,
         "notes_suppressor": true,
+        "global_search": true,
         "open_in_new_tabs": false,
         "dark_mode_fix": [],
         "assignment_states": {},
