@@ -145,7 +145,6 @@ chrome.runtime.onInstalled.addListener(function () {
             "todo_show_scores": false,
             "custom_font_skip_p": false,
             "device_dark": false,
-            "cumulative_gpa": { "name": "Cumulative GPA", "hidden": false, "weight": "dnc", "credits": 999, "gr": 3.21 },
             "card_method_date": false,
             "card_method_dashboard": true,
             "card_limit": 25,
@@ -155,8 +154,10 @@ chrome.runtime.onInstalled.addListener(function () {
             "multi_remind": false,
             "id": "",
             "new_browser": null,
-            "gpa_calc_cumulative": false,
             "gpa_calc_weighted": true,
+            // Extra grade points an AP/IB and an Honors course earn in the weighted GPA.
+            "gpa_calc_ap_bonus": 1,
+            "gpa_calc_honors_bonus": 0.5,
             "gpa_advanced": false,
             "gpa_calc_show_on_hover": false,
             // Latch for the one-time AP/IB + Honors detection pass over course names.

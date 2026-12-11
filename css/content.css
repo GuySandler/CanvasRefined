@@ -88,9 +88,7 @@
 .canvasrefined-course-percent-sign{margin-left: 4px;}
 .canvasrefined-gpa-name {margin: 0;width: 120px;}
 
-.canvasrefined-gpa-course, #canvasrefined-cumulative-gpa {padding:6px;display:flex; align-items: center;border-bottom:1px solid #c7cdd1;border-bottom:none!important;}
-#canvasrefined-cumulative-gpa { font-weight: 16px;}
-#canvasrefined-cumulative-gpa .canvasrefined-gpa-name {font-weight: bold;}
+.canvasrefined-gpa-course {padding:6px;display:flex; align-items: center;border-bottom:1px solid #c7cdd1;border-bottom:none!important;}
 .canvasrefined-gpa-open {text-align:center}
 .canvasrefined-gpa-open:hover {cursor: pointer}
 .canvasrefined-gpa-courses {min-width:600px;width:max-content;}
@@ -173,21 +171,17 @@ button.better-todo-subtask-addbtn svg {width:14px;height:14px;display:block;fill
 .canvasrefined-gpa-header {font-size:16px;font-weight: bold;padding: 0;margin: 0;}
 .canvasrefined-gpa-card {width: 262px; box-shadow: 0 2px 5px rgba(0,0,0,.3);border-radius:4px;margin: 36px 0 0 36px;display: inline-block;padding: 18px;box-sizing: border-box;vertical-align: top;}
 .canvasrefined-gpa-card p {margin: 0;}
-#cumulative-gpa .canvasrefined-gpa-name {font-weight:bold;}
-#canvasrefined-gpa-unweighted, #canvasrefined-gpa-weighted, #canvasrefined-gpa-cumulative {font-size: 24px; font-weight: bold;margin-top: 10px}
+#canvasrefined-gpa-unweighted, #canvasrefined-gpa-weighted {font-size: 24px; font-weight: bold;margin-top: 10px}
 .canvasrefined-gpa-card.gpa-show-on-hover #canvasrefined-gpa-unweighted,
-.canvasrefined-gpa-card.gpa-show-on-hover #canvasrefined-gpa-weighted,
-.canvasrefined-gpa-card.gpa-show-on-hover #canvasrefined-gpa-cumulative {
+.canvasrefined-gpa-card.gpa-show-on-hover #canvasrefined-gpa-weighted {
     filter: blur(8px);
     transition: filter 0.2s ease;
     user-select: none;
 }
 .canvasrefined-gpa-card.gpa-show-on-hover:hover #canvasrefined-gpa-unweighted,
 .canvasrefined-gpa-card.gpa-show-on-hover:hover #canvasrefined-gpa-weighted,
-.canvasrefined-gpa-card.gpa-show-on-hover:hover #canvasrefined-gpa-cumulative,
 .canvasrefined-gpa-card.gpa-show-on-hover:focus-within #canvasrefined-gpa-unweighted,
-.canvasrefined-gpa-card.gpa-show-on-hover:focus-within #canvasrefined-gpa-weighted,
-.canvasrefined-gpa-card.gpa-show-on-hover:focus-within #canvasrefined-gpa-cumulative {
+.canvasrefined-gpa-card.gpa-show-on-hover:focus-within #canvasrefined-gpa-weighted {
     filter: blur(0);
 }
 .canvasrefined-gpa-edit-btn {background: #f5f5f5; border: 1px solid #c7cdd1; border-radius:6px; width: 100%; padding: 5px 0px; color: #000;margin-top: 10px}
@@ -578,8 +572,7 @@ button.better-todo-subtask-addbtn svg {width:14px;height:14px;display:block;fill
 .cr-gpa-modal .canvasrefined-gpa-courses-container {margin:0;width:100%;overflow:visible;}
 .cr-gpa-modal .canvasrefined-gpa-courses {display:flex;flex-direction:column;min-width:0;width:100%;}
 .cr-gpa-colhead,
-.cr-gpa-modal .canvasrefined-gpa-course,
-.cr-gpa-modal #canvasrefined-cumulative-gpa {display:grid;grid-template-columns:var(--cr-gpa-course-cols);column-gap:10px;align-items:center;}
+.cr-gpa-modal .canvasrefined-gpa-course {display:grid;grid-template-columns:var(--cr-gpa-course-cols);column-gap:10px;align-items:center;}
 .cr-gpa-colhead {padding:0 8px 6px;font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--bctext-2,#9aa3ab);}
 .cr-gpa-colhead .cr-gpa-colhead-custom {grid-column:6;text-align:center;line-height:1.15;}
 .cr-gpa-modal .canvasrefined-gpa-course {padding:7px 8px;border-radius:10px;}
@@ -600,8 +593,6 @@ button.better-todo-subtask-addbtn svg {width:14px;height:14px;display:block;fill
 .cr-gpa-modal .canvasrefined-course-weight:focus {outline:none;border-color:var(--cr-gpa-accent);}
 .cr-gpa-modal .canvasrefined-course-customgr {margin:0;width:16px;height:16px;accent-color:var(--cr-gpa-accent);cursor:pointer;}
 .cr-gpa-modal .canvasrefined-course-customgr-label {margin:0;font-size:12px;color:var(--bctext-2,#9aa3ab);cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
-.cr-gpa-modal #canvasrefined-cumulative-gpa {order:100;margin-top:10px;padding:12px 8px 4px;border-top:1px dashed var(--bcborders,#c7cdd1);}
-.cr-gpa-modal #canvasrefined-cumulative-gpa .canvasrefined-gpa-name {font-weight:700;}
 .cr-gpa-seg {display:flex;gap:8px;padding:0;background:transparent;margin:0 0 14px;}
 .cr-gpa-preset {flex:1;border:1px solid var(--bcborders,#c7cdd1);background:transparent;color:var(--bctext-2,#9aa3ab);border-radius:8px;padding:7px 10px;font-size:13px;font-weight:600;cursor:pointer;font-family:inherit;}
 .cr-gpa-preset:hover {color:var(--bctext-0,#2d3b45);}
@@ -683,6 +674,15 @@ input.cr-gpa-input[type="text"]:focus,
 input.cr-gpa-input[type="text"]:focus-visible {outline:none !important;box-shadow:none !important;border-color:transparent !important;}
 .cr-gpa-suffix {flex:none;padding:0 8px 0 2px;font-size:11px;color:var(--bctext-2,#9aa3ab);}
 .cr-gpa-note {color:var(--bctext-2,#9aa3ab);font-size:12px;line-height:1.5;margin:14px 0 0;padding-top:12px;border-top:1px solid var(--bcborders,#c7cdd1);}
+/* Advanced-only "Weighted GPA": how many extra points AP/IB and Honors earn. Same advanced
+   gate as the rest of the editing tools; the weighted column's on/off lives in the Widgets
+   tab. */
+.cr-gpa-weights {display:none;margin-top:14px;padding-top:12px;border-top:1px solid var(--bcborders,#c7cdd1);}
+.cr-gpa-modal.is-advanced .cr-gpa-weights {display:block;}
+.cr-gpa-weights .cr-gpa-pane-head {margin:0 0 6px;}
+.cr-gpa-weight-row {display:flex;align-items:center;gap:8px;padding:2px 0;}
+.cr-gpa-weight-row .cr-gpa-field {flex:0 0 76px;height:24px;}
+.cr-gpa-weight-label {flex:1 1 auto;min-width:0;font-size:12.5px;color:var(--bctext-1,#4f4f4f);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 @media (max-width:720px) {
     #canvasrefined-gpa-modal {--cr-gpa-course-cols:24px minmax(0,1fr) 64px 48px 96px 78px 0;padding:8px;}
     #canvasrefined-gpa-modal.is-advanced {--cr-gpa-course-cols:24px minmax(0,1fr) 64px 48px 96px 78px 20px;}

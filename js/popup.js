@@ -18,8 +18,9 @@ const syncedSubOptions = [
 	"equal_height_cards",
 	"gpa_calc_prepend",
 	"gpa_calc_position",
-	"gpa_calc_cumulative",
 	"gpa_calc_weighted",
+	"gpa_calc_ap_bonus",
+	"gpa_calc_honors_bonus",
 	"gpa_calc_show_on_hover",
 	"gpa_calc_align",
 	"focus_timer_position",
@@ -226,7 +227,7 @@ const exportTodo = ["better_todo", "todo_hide_feedback", "todo_hide_read", "todo
 // Animations tab: motion is visual, so it travels with themes.
 const exportAnimations = ["cr_anim_entrance", "cr_anim_card_hover", "cr_anim_list_hover", "cr_anim_control_lift", "cr_anim_rainbow_buttons", "cr_anim_card_zoom", "cr_anim_sidebar_icon", "cr_anim_press", "cr_anim_heatmap_in", "cr_anim_popup_in", "cr_anim_stagger"];
 
-const exportGpa = ["gpa_calc", "gpa_calc_prepend", "gpa_calc_cumulative", "gpa_calc_weighted", "gpa_calc_show_on_hover", "gpa_calc_align"];
+const exportGpa = ["gpa_calc", "gpa_calc_prepend", "gpa_calc_weighted", "gpa_calc_ap_bonus", "gpa_calc_honors_bonus", "gpa_calc_show_on_hover", "gpa_calc_align"];
 // Widgets tab: every dashboard widget's layout (toggles, positions, heights, row
 // heights, order, timer presets, quick link sizing). Personal data (quick link items,
 // heatmap course filters) stays out of themes. GPA grade-scale math lives in exportGpa.
@@ -295,6 +296,10 @@ const defaultOptions = {
         "gpa_calc_position": "cards_end",
         "gpa_calc_align": "left",
         "gpa_calc_show_on_hover": false,
+        // Extra grade points an AP/IB and an Honors course earn in the weighted GPA
+        // (edited in the calculator's advanced "Weighted GPA" section).
+        "gpa_calc_ap_bonus": 1,
+        "gpa_calc_honors_bonus": 0.5,
         // Latch for the one-time AP/IB + Honors detection pass over course names.
         "gpa_weights_detected": false,
         "focus_timer": false,
@@ -436,7 +441,6 @@ const defaultOptions = {
 		"todo_celebrations": ["confetti"],
 		"todo_celebration_amount": "normal",
         "device_dark": false,
-        "cumulative_gpa": { "name": "Cumulative GPA", "hidden": false, "weight": "dnc", "credits": 999, "gr": 3.21 },
         "card_method_date": false,
         "card_method_dashboard": true,
         "card_limit": 25,
@@ -2185,7 +2189,6 @@ async function setup() {
 		checkboxes: [
 			"hide_navbar",
 			"gpa_calc_weighted",
-			"gpa_calc_cumulative",
 			"gpa_calc_show_on_hover",
             "todo_hide_feedback",
             "todo_hide_read",

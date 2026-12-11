@@ -809,9 +809,6 @@
     "gpa_autosave": {
         "message": "Changes save automatically"
     },
-    "gpa_calc_cumulative": {
-        "message": "Show Cumulative GPA"
-    },
     "gpa_calc_weighted": {
         "message": "Show Weighted GPA"
     },
@@ -845,9 +842,6 @@
     "gpa_credits": {
         "message": "cr"
     },
-    "gpa_cumulative": {
-        "message": "Cumulative"
-    },
     "gpa_current": {
         "message": "Current"
     },
@@ -880,9 +874,6 @@
     },
     "gpa_scale_letter": {
         "message": "Letter only"
-    },
-    "gpa_scale_note": {
-        "message": "A percentage earns the GPA of the first row whose Min % is at or below it."
     },
     "gpa_scale_plusminus": {
         "message": "+/- Scale"
@@ -2373,7 +2364,16 @@
         "message": "Advanced GPA"
     },
     "gpa_advanced_hint": {
-        "message": "Custom grades, per-course scales and grades left out of the GPA."
+        "message": "Custom grades, per-course scales, weighted GPA points and grades left out of the GPA."
+    },
+    "gpa_weight_section": {
+        "message": "Weighted GPA"
+    },
+    "gpa_ap_bonus": {
+        "message": "AP/IB bonus"
+    },
+    "gpa_honors_bonus": {
+        "message": "Honors bonus"
     },
     "gpa_autodetect": {
         "message": "Auto-detect types"

@@ -2165,13 +2165,21 @@ function applyOptionsChanges(changes) {
 			case "gpa_calc_height":
 			case "gpa_calc_align":
 			case "gpa_calc_weighted":
-			case "gpa_calc_cumulative":
 			case "gpa_calc_show_on_hover":
 				if (!grades) getGrades();
 				setupGPACalc();
 				updateGpaHoverBlur();
+				// The open calculator mirrors the weighted column, so keep it in step.
+				syncGpaWeightSection(document.getElementById("canvasrefined-gpa-modal"));
 				// GPA elements take part in the grid layout, so regenerate the grid CSS.
 				refreshCardGridLayout();
+				break;
+			case "gpa_calc_ap_bonus":
+			case "gpa_calc_honors_bonus":
+				// Honour points changed (here, or from an applied theme): redo the maths and keep
+				// the dialog's boxes showing what is actually stored.
+				calculateGPA2();
+				syncGpaWeightSection(document.getElementById("canvasrefined-gpa-modal"));
 				break;
 			case "gpa_calc_bounds":
 				calculateGPA2();
@@ -8509,12 +8517,6 @@ function fakeGradeText(key) {
     return (letter ? `${letter} ` : "") + `${percent}%`;
 }
 
-function fakeCumulativeGpa() {
-    const letter = percentToLetterGrade(fakeGradePercent("cumulative"));
-    const bounds = options.gpa_calc_bounds;
-    return bounds && bounds[letter] ? bounds[letter].gpa : 3.5;
-}
-
 // "2026/2027 - School - Year" -> fake school name, term and type kept
 function anonFakeTerm(orig) {
     const parts = String(orig).split(" - ").map(p => p.trim()).filter(p => p !== "");
@@ -9254,9 +9256,33 @@ function getCustomLinkImage(path) {
 GPA calculator
 */
 
+/*
+How many extra points a course type adds to its grade points in the weighted GPA, which is
+the only school-specific number in the maths: some districts add a full point for AP/IB and
+a half for Honors, some add half for both, IB programmes sometimes add two. Stored as
+gpa_calc_ap_bonus / gpa_calc_honors_bonus and edited from the calculator's advanced
+"Weighted GPA" section; anything missing or unreadable falls back to the US default.
+*/
+const GPA_BONUS_DEFAULTS = { ap: 1, honors: 0.5 };
+const GPA_BONUS_KEYS = { ap: "gpa_calc_ap_bonus", honors: "gpa_calc_honors_bonus" };
+// Five is already generous (IB's +2 is the largest real-world value); it only exists to stop
+// a mistyped "10" from turning one course into a 14-point GPA.
+const GPA_BONUS_MAX = 5;
+
+function gpaBonus(weight) {
+    const fallback = GPA_BONUS_DEFAULTS[weight];
+    if (fallback === undefined) return 0;
+    const raw = options[GPA_BONUS_KEYS[weight]];
+    const n = typeof raw === "number" ? raw : parseFloat(String(raw == null ? "" : raw).trim());
+    if (!Number.isFinite(n) || n < 0) return fallback;
+    return Math.min(n, GPA_BONUS_MAX);
+}
+
 function calculateGPA2() {
-    if (!document.querySelector("#canvasrefined-cumulative-gpa")) return;
-    let qualityPoints = 0, numCredits = 0, weightedQualityPoints = 0, cumulativePoints = 0, cumulativeCredits = 0;
+    const unweightedEl = document.querySelector("#canvasrefined-gpa-unweighted");
+    const weightedEl = document.querySelector("#canvasrefined-gpa-weighted");
+    if (!unweightedEl) return;
+    let qualityPoints = 0, numCredits = 0, weightedQualityPoints = 0;
     document.querySelectorAll('.canvasrefined-gpa-course').forEach(course => {
         course.dataset.gradeLetter = "--";
         const weight = course.querySelector('.canvasrefined-course-weight').value;
@@ -9274,12 +9300,8 @@ function calculateGPA2() {
         if (result.points == null) return;
 
         const gpa = result.points;
-        let weightMultiplier = 0;
-        if (weight === "ap") {
-            weightMultiplier = 1;
-        } else if (weight === "honors") {
-            weightMultiplier = .5;
-        }
+        // Honour points come from the advanced settings, not from a hardcoded 1 / 0.5.
+        const weightMultiplier = gpaBonus(weight);
 
         qualityPoints += gpa * credits;
         weightedQualityPoints += (gpa + weightMultiplier) * credits;
@@ -9287,13 +9309,8 @@ function calculateGPA2() {
 
 
     });
-    document.querySelector("#canvasrefined-gpa-unweighted").textContent = Number.isFinite(qualityPoints / numCredits) ? (qualityPoints / numCredits).toFixed(2) : "--";
-    document.querySelector("#canvasrefined-gpa-weighted").textContent = Number.isFinite(weightedQualityPoints / numCredits) ? (weightedQualityPoints / numCredits).toFixed(2) : "--";
-    const cGPA = document.querySelector("#canvasrefined-cumulative-gpa");
-    const g = parseFloat(cGPA.querySelector(".canvasrefined-course-percent").value);
-    const c = parseInt(cGPA.querySelector(".canvasrefined-course-credit").value);
-    const cumulativeTotal = (options.gpa_calc_weighted === true ? weightedQualityPoints : qualityPoints) + (g * c);
-    document.querySelector("#canvasrefined-gpa-cumulative").textContent = Number.isFinite(cumulativeTotal / (numCredits + c)) ? (cumulativeTotal / (numCredits + c)).toFixed(2) : "--";
+    unweightedEl.textContent = Number.isFinite(qualityPoints / numCredits) ? (qualityPoints / numCredits).toFixed(2) : "--";
+    if (weightedEl) weightedEl.textContent = Number.isFinite(weightedQualityPoints / numCredits) ? (weightedQualityPoints / numCredits).toFixed(2) : "--";
     const gpaModal = document.getElementById("canvasrefined-gpa-modal");
     if (gpaModal) gpaModal.querySelectorAll("[data-gpa-mirror]").forEach(tile => {
         const src = document.getElementById("canvasrefined-gpa-" + tile.dataset.gpaMirror);
@@ -9376,7 +9393,8 @@ Course-type detection.
 
 Canvas puts the level in the course name ("AP Biology", "IB History HL", "Honors
 Chemistry", "Honours Physics"), and the calculator already knows what to do with the two
-outcomes: "ap" adds +1 to the grade's points, "honors" adds +0.5. Detection therefore only
+outcomes: "ap" adds its AP/IB bonus to the grade's points, "honors" adds the Honors bonus
+(1 and 0.5 until the advanced settings say otherwise). Detection therefore only
 has to answer "is this AP/IB, Honors, or neither".
 
 Everything is matched with word boundaries: an "AP" inside "Applied" or an "IB" inside
@@ -9543,12 +9561,8 @@ function maybeApplyGpaCourseTypes(courses) {
 
 function changeGPASettings(course_id, update) {
     calculateGPA2();
-    chrome.storage.sync.get(["custom_cards", "cumulative_gpa"], storage => {
-        if (course_id === "cumulative") {
-            chrome.storage.sync.set({ "cumulative_gpa": { ...storage["cumulative_gpa"], ...update } });
-        } else {
-            chrome.storage.sync.set({ "custom_cards": { ...storage["custom_cards"], [course_id]: { ...storage["custom_cards"][course_id], ...update } } });
-        }
+    chrome.storage.sync.get("custom_cards", storage => {
+        chrome.storage.sync.set({ "custom_cards": { ...storage["custom_cards"], [course_id]: { ...storage["custom_cards"][course_id], ...update } } });
     });
 }
 
@@ -9557,17 +9571,14 @@ function createGPACalcCourse(location, course) {
     let customs;
     if (course.access_restricted_by_date === true) {
         return null;
-    } if (course.id === "cumulative") {
-        customs = options["cumulative_gpa"];
-    } else if (options.custom_cards && options.custom_cards[course.id]) {
+    } if (options.custom_cards && options.custom_cards[course.id]) {
         customs = options.custom_cards[course.id];
     } else {
         return;
-        customs = { "name": course.name, "hidden": false, "weight": "regular", "credits": 1, "gr": null };
     }
     if (customs.hidden === true) return;
 
-    let courseContainer = makeElement("div", location, { "className": course.id === "cumulative" ? "canvasrefined-gpa-cumulative" : "canvasrefined-gpa-course", "innerHTML": '<div class="canvasrefined-gpa-letter-grade"></div>' });
+    let courseContainer = makeElement("div", location, { "className": "canvasrefined-gpa-course", "innerHTML": '<div class="canvasrefined-gpa-letter-grade"></div>' });
     courseContainer.dataset.courseId = String(course.id);
     // The card's chosen name wins, then the Canvas name/code, so the GPA list matches the
     // dashboard cards.
@@ -9581,13 +9592,13 @@ function createGPACalcCourse(location, course) {
     let creditsChanger = credits.querySelector(".canvasrefined-course-credit");
     creditsChanger.value = customs.credits;
     let changer = makeElement("input", changerContainer, { "className": "canvasrefined-course-percent" });
-    let percent = makeElement("span", changerContainer, { "className": "canvasrefined-course-percent-sign", "textContent": course.id === "cumulative" ? "/4" : "%" });
+    let percent = makeElement("span", changerContainer, { "className": "canvasrefined-course-percent-sign", "textContent": "%" });
     let courseGrade = course?.enrollments[0].has_grading_periods === true ? course.enrollments[0].current_period_computed_current_score : course.enrollments[0].computed_current_score;
 
     // Hidden details: same fake grade as the card, and a fake GPA from its letter.
     const anonGpa = options.hide_personal_details === true;
     if (anonGpa) {
-        changer.value = course.id === "cumulative" ? fakeCumulativeGpa() : fakeGradePercent("id:" + course.id);
+        changer.value = fakeGradePercent("id:" + course.id);
     } else if (customs["gr"] !== null) {
         changer.value = customs["gr"];
     } else if (courseGrade) {
@@ -9596,42 +9607,40 @@ function createGPACalcCourse(location, course) {
         changer.value = "--";
     }
 
-    if (anonGpa && course.id !== "cumulative") {
+    if (anonGpa) {
         courseNameText.textContent = fakeCourseLabel("id:" + course.id);
     }
 
-    if (course.id !== "cumulative") {
-        // Recorded so a later type refresh knows this row was parked on "Do not count"
-        // because it has no grade, and must stay there.
-        courseContainer.dataset.gpaHasGrade = (courseGrade || customs["gr"] !== null) ? "true" : "false";
-        let weightSelections = makeElement("form", courseContainer, { "className": "canvasrefined-course-weights" });
-        weightSelections.innerHTML = '<select name="weight-selection" class="canvasrefined-course-weight"><option value="dnc">' + (chrome.i18n.getMessage("gpa_weight_dnc") || "Do not count") + '</option><option value="regular">' + (chrome.i18n.getMessage("gpa_weight_regular") || "Regular/College") + '</option><option value="honors">' + (chrome.i18n.getMessage("gpa_weight_honors") || "Honors") + '</option><option value="ap">' + (chrome.i18n.getMessage("gpa_weight_ap") || "AP/IB") + '</option></select>';
-        let weightChanger = weightSelections.querySelector(".canvasrefined-course-weight");
-        // Only courses with a real (or saved) grade count; a fake must not revive blanks.
-        weightChanger.value = (courseGrade || customs["gr"] !== null) ? customs.weight : "dnc";   
-        weightChanger.addEventListener('change', () => changeGPASettings(course.id, { "weight": weightSelections.querySelector(".canvasrefined-course-weight").value }));
+    // Recorded so a later type refresh knows this row was parked on "Do not count"
+    // because it has no grade, and must stay there.
+    courseContainer.dataset.gpaHasGrade = (courseGrade || customs["gr"] !== null) ? "true" : "false";
+    let weightSelections = makeElement("form", courseContainer, { "className": "canvasrefined-course-weights" });
+    weightSelections.innerHTML = '<select name="weight-selection" class="canvasrefined-course-weight"><option value="dnc">' + (chrome.i18n.getMessage("gpa_weight_dnc") || "Do not count") + '</option><option value="regular">' + (chrome.i18n.getMessage("gpa_weight_regular") || "Regular/College") + '</option><option value="honors">' + (chrome.i18n.getMessage("gpa_weight_honors") || "Honors") + '</option><option value="ap">' + (chrome.i18n.getMessage("gpa_weight_ap") || "AP/IB") + '</option></select>';
+    let weightChanger = weightSelections.querySelector(".canvasrefined-course-weight");
+    // Only courses with a real (or saved) grade count; a fake must not revive blanks.
+    weightChanger.value = (courseGrade || customs["gr"] !== null) ? customs.weight : "dnc";   
+    weightChanger.addEventListener('change', () => changeGPASettings(course.id, { "weight": weightSelections.querySelector(".canvasrefined-course-weight").value }));
 
-        // Just a checkbox now: the column header carries the "Save custom grade" wording.
-        let useCustomGr = makeElement("input", courseContainer, { "className": "canvasrefined-course-customgr", "type": "checkbox", "checked": customs.gr !== null ? true : false });
-        useCustomGr.addEventListener("input", () => {
-            if (options["custom_cards"][course.id]) {
-                if (options["custom_cards"][course.id]["gr"] !== undefined && options["custom_cards"][course.id]["gr"] !== null) {
-                    changer.value = courseGrade;
-                    changeGPASettings(course.id, { "gr": null });
-                } else {
-                    changeGPASettings(course.id, { "gr": changer.value });
-                }
+    // Just a checkbox now: the column header carries the "Save custom grade" wording.
+    let useCustomGr = makeElement("input", courseContainer, { "className": "canvasrefined-course-customgr", "type": "checkbox", "checked": customs.gr !== null ? true : false });
+    useCustomGr.addEventListener("input", () => {
+        if (options["custom_cards"][course.id]) {
+            if (options["custom_cards"][course.id]["gr"] !== undefined && options["custom_cards"][course.id]["gr"] !== null) {
+                changer.value = courseGrade;
+                changeGPASettings(course.id, { "gr": null });
+            } else {
+                changeGPASettings(course.id, { "gr": changer.value });
             }
-            if (options.hide_personal_details === true) changer.value = fakeGradePercent("id:" + course.id);
-        });
-    }   
+        }
+        if (options.hide_personal_details === true) changer.value = fakeGradePercent("id:" + course.id);
+    });
 
     changer.addEventListener('input', (e) => {
         if (options.hide_personal_details === true) {
             calculateGPA2();
             return;
         }
-        if (course.id === "cumulative" || (options["custom_cards"][course.id]["gr"] !== undefined && options["custom_cards"][course.id]["gr"] !== null)) {
+        if (options["custom_cards"][course.id]["gr"] !== undefined && options["custom_cards"][course.id]["gr"] !== null) {
             changeGPASettings(course.id, { "gr": e.target.value });
         } else {
             calculateGPA2();
@@ -10130,6 +10139,59 @@ function applyGpaAdvancedMode(modal) {
     }
 }
 
+/*
+The advanced "Weighted GPA" section. Two numbers carry the whole school-specific part of a
+weighted GPA - what an AP/IB course earns on top of its grade points and what an Honors
+course earns (US default 1 and 0.5). Whether the weighted average is shown at all stays the
+Widgets tab's gpa_calc_weighted switch, so the two never drift apart.
+*/
+
+// 1 shows as "1" rather than "1.0", but a half point keeps its decimal.
+function gpaBonusText(weight) {
+    return String(Math.round(gpaBonus(weight) * 100) / 100);
+}
+
+function syncGpaWeightSection(modal) {
+    if (!modal || !modal.isConnected) return;
+    [["#cr-gpa-bonus-ap", "ap"], ["#cr-gpa-bonus-honors", "honors"]].forEach(([selector, weight]) => {
+        const input = modal.querySelector(selector);
+        // Never overwrite the box the user is typing into.
+        if (input && document.activeElement !== input) input.value = gpaBonusText(weight);
+    });
+    // The header tile mirrors the card, and the card only draws the weighted column when it
+    // is switched on from the Widgets tab - so the tile follows the same switch here.
+    const tile = modal.querySelector('[data-gpa-mirror="weighted"]');
+    if (tile) tile.style.display = options.gpa_calc_weighted === true ? "" : "none";
+}
+
+function setupGpaWeightControls(modal) {
+    if (!modal) return;
+    [
+        ["#cr-gpa-bonus-ap", "ap", "gpa_calc_ap_bonus"],
+        ["#cr-gpa-bonus-honors", "honors", "gpa_calc_honors_bonus"],
+    ].forEach(([selector, weight, key]) => {
+        const input = modal.querySelector(selector);
+        if (!input) return;
+        input.addEventListener("change", () => {
+            const raw = parseFloat(input.value);
+            const next = Number.isFinite(raw) && raw >= 0 ? Math.min(raw, GPA_BONUS_MAX) : null;
+            // A typo ("half", "-1") falls back to the stored number instead of to zero.
+            input.value = next === null ? gpaBonusText(weight) : String(Math.round(next * 100) / 100);
+            if (next === null) return;
+            options = { ...options, [key]: next };
+            chrome.storage.sync.set({ [key]: next });
+            calculateGPA2();
+        });
+        // Enter commits, like the scale rows do on blur.
+        input.addEventListener("keydown", (e) => {
+            if (e.key !== "Enter") return;
+            e.preventDefault();
+            input.blur();
+        });
+    });
+    syncGpaWeightSection(modal);
+}
+
 // Per-course scale button: the settings glyph, inheriting the button's colour so it matches
 // the theme instead of being a fixed-black icon.
 const CR_GEAR_SVG = '<svg viewBox="0 0 24 24" fill="none" aria-hidden="true">' +
@@ -10184,14 +10246,13 @@ function openGpaModal(dashboardContainer, container, container2) {
                     <span class="cr-gpa-subtitle">${getMsg("gpa_autosave", "Changes save automatically")}</span>
                 </div>
                 <button type="button" class="cr-gpa-adv" id="cr-gpa-adv-toggle" role="switch" aria-checked="false"
-                        title="${getMsg("gpa_advanced_hint", "Custom grades, per-course scales and grades left out of the GPA.")}">
+                        title="${getMsg("gpa_advanced_hint", "Custom grades, per-course scales, weighted GPA points and grades left out of the GPA.")}">
                     <span class="cr-gpa-adv-label">${getMsg("gpa_advanced", "Advanced GPA")}</span>
                     <span class="cr-gpa-adv-track"><span class="cr-gpa-adv-knob"></span></span>
                 </button>
                 <div class="cr-gpa-results">
                     <div class="cr-gpa-result" data-gpa-mirror="unweighted"><span class="cr-gpa-result-value">--</span><span class="cr-gpa-result-label">${getMsg("gpa_current", "Current")}</span></div>
                     <div class="cr-gpa-result" data-gpa-mirror="weighted"><span class="cr-gpa-result-value">--</span><span class="cr-gpa-result-label">${getMsg("gpa_weighted", "Weighted")}</span></div>
-                    <div class="cr-gpa-result" data-gpa-mirror="cumulative"><span class="cr-gpa-result-value">--</span><span class="cr-gpa-result-label">${getMsg("gpa_cumulative", "Cumulative")}</span></div>
                 </div>
                 <button class="cr-gpa-close" type="button" aria-label="${getMsg("close", "Close")}">
                     <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
@@ -10224,15 +10285,25 @@ function openGpaModal(dashboardContainer, container, container2) {
                     <div class="cr-gpa-scale-head" aria-hidden="true"><span></span><span>${getMsg("gpa_min_pct", "Min %")}</span><span>GPA</span></div>
                     <button type="button" class="cr-gpa-scope-reset" style="display:none;">${getMsg("gpa_scope_remove", "Remove this course's scale")}</button>
                     <div class="cr-gpa-modal-bounds"></div>
-                    <p class="cr-gpa-note">${getMsg("gpa_scale_note", "A percentage earns the GPA of the first row whose Min % is at or below it.")}</p>
                     <p class="cr-gpa-note cr-gpa-note-adv">${getMsg("gpa_ignore_note", "Leave a row's GPA points empty for grades that should show a letter but stay out of the maths (NR, P, W, CR).")}</p>
+                    <!-- Advanced-only: the weighted-GPA numbers. Hidden until the switch above is on. -->
+                    <section class="cr-gpa-weights" id="cr-gpa-weights">
+                        <div class="cr-gpa-pane-head">${getMsg("gpa_weight_section", "Weighted GPA")}</div>
+                        <label class="cr-gpa-weight-row" for="cr-gpa-bonus-ap">
+                            <span class="cr-gpa-weight-label">${getMsg("gpa_ap_bonus", "AP/IB bonus")}</span>
+                            <span class="cr-gpa-field"><input class="cr-gpa-input" id="cr-gpa-bonus-ap" type="text" inputmode="decimal"><span class="cr-gpa-suffix">${getMsg("gpa_pts_abbr", "pts")}</span></span>
+                        </label>
+                        <label class="cr-gpa-weight-row" for="cr-gpa-bonus-honors">
+                            <span class="cr-gpa-weight-label">${getMsg("gpa_honors_bonus", "Honors bonus")}</span>
+                            <span class="cr-gpa-field"><input class="cr-gpa-input" id="cr-gpa-bonus-honors" type="text" inputmode="decimal"><span class="cr-gpa-suffix">${getMsg("gpa_pts_abbr", "pts")}</span></span>
+                        </label>
+                    </section>
                 </aside>
             </div>
         </div>`;
     document.body.appendChild(modal);
 
     if (options.gpa_calc_weighted !== true) modal.querySelector('[data-gpa-mirror="weighted"]').style.display = "none";
-    if (options.gpa_calc_cumulative !== true) modal.querySelector('[data-gpa-mirror="cumulative"]').style.display = "none";
 
     // Seed the tiles from the card's numbers; calculateGPA2 keeps them live.
     modal.querySelectorAll("[data-gpa-mirror]").forEach(tile => {
@@ -10247,6 +10318,7 @@ function openGpaModal(dashboardContainer, container, container2) {
     gpaEditorCourseId = "";
     applyGpaAdvancedMode(modal);
     renderGpaBoundsEditor(boundsHost, "");
+    setupGpaWeightControls(modal);
     modal.querySelector("#cr-gpa-adv-toggle")?.addEventListener("click", () => {
         const next = options.gpa_advanced !== true;
         options = { ...options, gpa_advanced: next };
@@ -10341,7 +10413,7 @@ function setupGPACalc() {
 
         if (!alreadyRendered) {
             // Render the shell now (with "--") and fill the numbers once grades resolve.
-            container2.innerHTML = `<h3 class="canvasrefined-gpa-header">${getMsg("gpa_header", "GPA")}</h3><div><div><p id="canvasrefined-gpa-unweighted">--</p><p>${getMsg("gpa_current", "Current")}</p></div><div style="display:${options["gpa_calc_weighted"] ? "block" : "none"}"><p id="canvasrefined-gpa-weighted">--</p><p>${getMsg("gpa_weighted", "Weighted")}</p></div><div style="display:${options["gpa_calc_cumulative"] ? "block" : "none"}"><p id="canvasrefined-gpa-cumulative">--</p><p>${getMsg("gpa_cumulative", "Cumulative")}</p></div></div>`;
+            container2.innerHTML = `<h3 class="canvasrefined-gpa-header">${getMsg("gpa_header", "GPA")}</h3><div><div><p id="canvasrefined-gpa-unweighted">--</p><p>${getMsg("gpa_current", "Current")}</p></div><div style="display:${options["gpa_calc_weighted"] ? "block" : "none"}"><p id="canvasrefined-gpa-weighted">--</p><p>${getMsg("gpa_weighted", "Weighted")}</p></div></div>`;
             let editBtn = makeElement("button", container2, { "className": "canvasrefined-gpa-edit-btn", "textContent": chrome.i18n.getMessage("gpa_edit_calculator") || "Edit Calculator" });
 
             container.innerHTML = '<h3 class="canvasrefined-gpa-header">' + (chrome.i18n.getMessage("gpa_calculator_title") || chrome.i18n.getMessage("gpa_calculator") || "GPA Calculator") + '</h3><div class="canvasrefined-gpa-courses-container"><div class="canvasrefined-gpa-courses"></div></div>';
@@ -10354,9 +10426,7 @@ function setupGPACalc() {
             container.dataset.canvasrefinedGpaRendered = "true";
         } else {
             const weighted = container2.querySelector("#canvasrefined-gpa-weighted")?.parentElement;
-            const cumulative = container2.querySelector("#canvasrefined-gpa-cumulative")?.parentElement;
             if (weighted) weighted.style.display = options.gpa_calc_weighted ? "block" : "none";
-            if (cumulative) cumulative.style.display = options.gpa_calc_cumulative ? "block" : "none";
         }
 
         placeGPAElements(dashboardContainer, container, container2);
@@ -10382,8 +10452,6 @@ function setupGPACalc() {
             if (!container.isConnected || !location.isConnected) return;
             if (container.dataset.canvasrefinedGpaPopulated !== "true") {
                 location.textContent = "";
-                const cumulative = createGPACalcCourse(location, { "id": "cumulative", "enrollments": [{ "has_grading_periods": true, "current_period_computed_current_score": 0 }] });
-                if (cumulative) cumulative.id = "canvasrefined-cumulative-gpa";
                 result.forEach(course => createGPACalcCourse(location, course));
                 container.dataset.canvasrefinedGpaPopulated = "true";
             }
