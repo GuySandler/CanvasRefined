@@ -2278,6 +2278,15 @@ html.cr-anim-press .cr-mail-compose-btn:active {transform: scale(.97);}
 .cr-mail.cr-mail-anim-done .cr-mail-row,
 .cr-mail.cr-mail-anim-done .cr-mail-msg,
 .cr-mail.cr-mail-anim-done .cr-mail-reader-head {animation: none !important; opacity: 1 !important; transform: none !important;}
+/* Item entrance animations run once per mount: a container that already played
+   them is marked settled, so repaints during boot (cached list, newest page,
+   sync landing) do not fade every row in a second time. */
+.cr-mail .cr-mail-anim-settled .cr-mail-compose-btn,
+.cr-mail .cr-mail-anim-settled .cr-mail-folder,
+.cr-mail .cr-mail-anim-settled .cr-mail-context,
+.cr-mail .cr-mail-anim-settled .cr-mail-row,
+.cr-mail .cr-mail-anim-settled .cr-mail-msg,
+.cr-mail .cr-mail-anim-settled .cr-mail-reader-head {animation: none !important; opacity: 1 !important; transform: none !important;}
 html.cr-anim-popup-in .cr-mail-modal {animation: cr-mail-modal-in .2s ease-out both;}
 html.cr-anim-card-zoom .cr-mail-row:hover {transform: scale(1.008);}
 /* Quoted reply text from external email clients. */
