@@ -69,19 +69,40 @@ function applyLinkTargets() {
     });
 }
 
+/*
+A content script outlives an extension reload: the tab keeps running it, but every chrome.*
+call now throws "Extension context invalidated". The i18n helpers sit on the hot path of
+building UI (the GPA dialog, grade analytics, the to-do list), so they have to degrade to
+their English fallbacks instead of aborting the caller halfway through.
+*/
+function safeI18n(key) {
+    try {
+        const orig = chrome.i18n._origGetMessage || chrome.i18n.getMessage;
+        return orig.call(chrome.i18n, key) || "";
+    } catch (e) {
+        return "";
+    }
+}
+
+// True while the extension is still reachable from this page.
+function crAlive() {
+    try { return !!(chrome && chrome.runtime && chrome.runtime.id); } catch (e) { return false; }
+}
+
 function getMsg(key, fallback) {
     if (overrideMessages && overrideMessages[key] && overrideMessages[key].message) {
         return overrideMessages[key].message;
     }
-    const orig = chrome.i18n._origGetMessage || chrome.i18n.getMessage.bind(chrome.i18n);
-    const m = orig(key);
+    const m = safeI18n(key);
     if (m) return m;
     return fallback !== undefined ? fallback : "";
 }
 // monkey-patch chrome.i18n so all existing chrome.i18n.getMessage calls respect toggle
 if (!chrome.i18n._origGetMessage) {
     chrome.i18n._origGetMessage = chrome.i18n.getMessage.bind(chrome.i18n);
-    chrome.i18n.getMessage = (key) => getMsg(key) || chrome.i18n._origGetMessage(key) || "";
+    // Downstream code still calls chrome.i18n.getMessage directly; routing the second lookup
+    // through safeI18n keeps that path from throwing after a reload as well.
+    chrome.i18n.getMessage = (key) => getMsg(key) || safeI18n(key) || "";
 }
 
 // Chrome (crbug.com/40206032) runs ReplaceStringPlaceholders on EVERY message,
@@ -2381,6 +2402,7 @@ function resetBetterSidebarLayout() {
     document.getElementById("right-side-wrapper")?.style.removeProperty("flex");
     document.getElementById("right-side-wrapper")?.style.removeProperty("width");
     document.getElementById("right-side-wrapper")?.style.removeProperty("max-width");
+    document.getElementById("right-side-wrapper")?.style.removeProperty("min-width");
     document.querySelector(".ic-Layout-contentWrapper")?.style.removeProperty("display");
     document.querySelector(".ic-Layout-contentWrapper")?.style.removeProperty("align-items");
     document.querySelector(".ic-Layout-contentWrapper")?.style.removeProperty("min-width");
@@ -3187,7 +3209,11 @@ async function getCardsFromDashboard() {
         let count = 0;
         try {
             dashboard_cards.forEach(card => {
-                const id = card.querySelector(".ic-DashboardCard__link").href.split("courses/")[1];
+                // A card mid-render has no course link yet; skip it instead of throwing on
+                // null.href (which aborted the rest of the cards for this pass).
+                const link = card.querySelector(".ic-DashboardCard__link");
+                const id = link && link.href ? link.href.split("courses/")[1] : "";
+                if (!id) return;
                 if (count >= (options["card_limit"] || 25)) return;
 
                 if (!cards[id]) {
@@ -7406,6 +7432,16 @@ async function setupBetterSidebar(mode = getSidebarLayoutMode()) {
             notRightSide.style.setProperty("max-width", "100%");
             notRightSide.style.setProperty("min-width", "0");
         }
+        // Every layout mode runs inside the flex row set up above, and a flex item refuses to
+        // shrink below its min-content width. Course pages get that permission in the branch
+        // below; dash-mode pages (groups, accounts, anything outside /courses) did not, so the
+        // discussion/announcement editor - the one dash-mode page with a hard min-content width
+        // - pushed the whole document past the viewport and the page grew a horizontal
+        // scrollbar. min-width is only a floor, so this changes nothing that did not overflow.
+        if (layoutMode !== "course") {
+            notRightSide?.style.setProperty("min-width", "0");
+            document.getElementById("right-side-wrapper")?.style.setProperty("min-width", "0");
+        }
         if (layoutMode === "course" && leftSide) {
             const rightSideWrapper = document.getElementById("right-side-wrapper");
             const sectionTabs = document.getElementById("section-tabs");
@@ -7993,7 +8029,11 @@ async function getPaletteCards() {
     let cards = [];
     let apiColors = {};
     document.querySelectorAll(".ic-DashboardCard__header").forEach(card => {
-        cards.push({ "href": card.querySelector(".ic-DashboardCard__link").href, "el": card });
+        // Headers render before their course link exists; a link-less header is a
+        // half-drawn card and reading .href off it used to throw.
+        const link = card.querySelector(".ic-DashboardCard__link");
+        if (!link || !link.href) return;
+        cards.push({ "href": link.href, "el": card });
     });
     if (cards.length > 0) return { cards, apiColors };
     try {
@@ -8807,6 +8847,31 @@ function percentToLetterGrade(percent, scale) {
     return crGpa.gradeFor(percent, scale || globalGpaScale()).label;
 }
 
+/*
+Canvas returns one entry per enrollment on a course (student, observer, pending section…), and the
+one carrying the grade is not always first: reading enrollments[0] is how a graded class ended up
+showing "--" while a scoreless enrollment sat in front of it. Prefer the enrollment that has a
+score, and only fall back to the first one when none does.
+*/
+function crEnrollmentScore(enrollment) {
+    if (!enrollment || typeof enrollment !== "object") return null;
+    const pick = (value) => (typeof value === "number" && Number.isFinite(value) ? value : null);
+    const primary = pick(enrollment.has_grading_periods === true
+        ? enrollment.current_period_computed_current_score
+        : enrollment.computed_current_score);
+    if (primary !== null) return primary;
+    // The other figure: a period course can report only the course total, and vice versa.
+    return pick(enrollment.has_grading_periods === true
+        ? enrollment.computed_current_score
+        : enrollment.current_period_computed_current_score);
+}
+
+function crBestEnrollment(enrollments) {
+    const list = Array.isArray(enrollments) ? enrollments.filter(Boolean) : [];
+    if (!list.length) return null;
+    return list.find((enrollment) => crEnrollmentScore(enrollment) !== null) || list[0];
+}
+
 function insertGrades() {
     if (options.dashboard_grades !== true) {
         document.querySelectorAll('.canvasrefined-card-grade').forEach(grade => {
@@ -8828,13 +8893,11 @@ function insertGrades() {
                 if (!link || !link.href) continue;
                 const course_id = parseInt(link.href.split("courses/")[1]);
                 const grade = data.find(item => item.id === course_id);
-                const enrollment = grade && Array.isArray(grade.enrollments) ? grade.enrollments[0] : null;
+                const enrollment = crBestEnrollment(grade && grade.enrollments);
                 if (!enrollment) continue;
                 // A grading-period course reports the current period's score, which can be
                 // null before the period has graded work even when the course total exists.
-                const score = enrollment.has_grading_periods === true
-                    ? enrollment.current_period_computed_current_score
-                    : enrollment.computed_current_score;
+                const score = crEnrollmentScore(enrollment);
                 // 0 is a real score: only null/undefined means "nothing graded yet".
                 const hasScore = typeof score === "number" && Number.isFinite(score);
                 let percent = (hasScore ? score : "--") + "%";
@@ -8984,10 +9047,13 @@ function loadCardAssignments() {
             if (cards.length === 0) return;
             const now = new Date();
 
+            // Canvas draws a card's header before it fills in the course link, so a card
+            // without a link is a mid-render artifact, not a course: reading .href off it
+            // used to throw and abort every remaining card in this pass.
             cards.forEach(card => {
                 let count = 0;
-                let link = card.querySelector(".ic-DashboardCard__link");
-                if (!link) return;
+                const link = card.querySelector(".ic-DashboardCard__link");
+                if (!link || !link.href) return;
                 let course_id = link.href.split("courses/")[1];
                 let cardContainer = card.querySelector('.canvasrefined-card-container');
                 if (!cardContainer) return;
@@ -9593,7 +9659,8 @@ function createGPACalcCourse(location, course) {
     creditsChanger.value = customs.credits;
     let changer = makeElement("input", changerContainer, { "className": "canvasrefined-course-percent" });
     let percent = makeElement("span", changerContainer, { "className": "canvasrefined-course-percent-sign", "textContent": "%" });
-    let courseGrade = course?.enrollments[0].has_grading_periods === true ? course.enrollments[0].current_period_computed_current_score : course.enrollments[0].computed_current_score;
+    // Same rule as the card badges: the enrollment with the grade wins over one without.
+    let courseGrade = crEnrollmentScore(crBestEnrollment(course?.enrollments));
 
     // Hidden details: same fake grade as the card, and a fake GPA from its letter.
     const anonGpa = options.hide_personal_details === true;
@@ -9798,6 +9865,50 @@ function widgetContainerAnchor(container) {
     return document.querySelector("#DashboardCard_Container") || container;
 }
 
+/*
+Canvas scrolls the dashboard down to its card grid once the cards render. Our Top widget row
+is inserted above that grid, so the scroll lands on the cards and leaves the widgets above the
+fold. Once the row is in place, pull the page back to the row's top - but only in the first
+moments of a page load and only until the user scrolls, so a deliberate scroll is never
+fought with.
+*/
+const crTopWidgetScroll = { armed: false, userScrolled: false, timers: [] };
+
+function crStopTopWidgetScrollGuard() {
+    crTopWidgetScroll.userScrolled = true;
+    crTopWidgetScroll.timers.forEach(t => clearTimeout(t));
+    crTopWidgetScroll.timers = [];
+}
+
+function crScrollToTopWidgets() {
+    if (crTopWidgetScroll.userScrolled) return;
+    const row = document.querySelector(".canvasrefined-widget-row[data-area='top']");
+    if (!row || !row.isConnected) return;
+    if (!row.querySelector(":scope > .canvasrefined-widget-slot")) return;
+    const rowTop = row.getBoundingClientRect().top + window.scrollY;
+    const overshoot = window.scrollY - rowTop;
+    // Already at or above the row's top: nothing of it is hidden, leave the scroll alone.
+    if (overshoot <= 2) return;
+    // Only correct the scroll our own row caused: Canvas lands exactly on the card grid, so
+    // it overshoots the row by about the row's own height. A deeper position is the user's
+    // (or a restored one) and must not be yanked away.
+    if (overshoot > row.getBoundingClientRect().height + 48) return;
+    window.scrollTo({ top: Math.max(0, rowTop), behavior: "auto" });
+}
+
+// Armed once per page load, the first time the Top row gets a widget.
+function crArmTopWidgetScrollGuard() {
+    if (crTopWidgetScroll.armed) return;
+    crTopWidgetScroll.armed = true;
+    ["wheel", "touchmove", "keydown"].forEach(evt => {
+        window.addEventListener(evt, crStopTopWidgetScrollGuard, { passive: true, once: true });
+    });
+    // Canvas draws, then scrolls a beat later, so check a few times rather than once.
+    [60, 200, 500, 1000, 1800].forEach(delay => {
+        crTopWidgetScroll.timers.push(setTimeout(crScrollToTopWidgets, delay));
+    });
+}
+
 function ensureWidgetRow(area, container) {    const parent = container.parentNode;
     if (!parent) return null;
     let row = parent.querySelector(":scope > .canvasrefined-widget-row[data-area='" + area + "']");
@@ -9826,6 +9937,8 @@ function widgetRowHeight(area) {
 function applyWidgetRowLayout(row, area) {
     const slots = [...row.querySelectorAll(":scope > .canvasrefined-widget-slot")];
     if (!slots.length) { row.remove(); return; }
+    // The Top row sits above Canvas' card grid, which Canvas scrolls to on load.
+    if (area === "top") crArmTopWidgetScrollGuard();
     // Shared row height (px; 0 = auto) so every widget in the row matches.
     const rowHeight = widgetRowHeight(area);
     if (rowHeight > 0) row.style.height = rowHeight + "px";
@@ -9941,28 +10054,39 @@ showing on the course row.
 let gpaEditorCourseId = "";   // "" = school-wide scale
 
 function readGpaScale(courseId, cb) {
-    if (!courseId) {
-        chrome.storage.sync.get("gpa_calc_bounds", stored => cb((stored && stored["gpa_calc_bounds"]) || {}));
-        return;
+    // A reloaded extension leaves this script without storage: draw the standard scale so the
+    // editor still opens instead of throwing "Extension context invalidated" in the caller.
+    try {
+        if (!courseId) {
+            chrome.storage.sync.get("gpa_calc_bounds", stored => cb((stored && stored["gpa_calc_bounds"]) || {}));
+            return;
+        }
+        chrome.storage.sync.get("custom_cards", stored => {
+            const cards = (stored && stored["custom_cards"]) || {};
+            const key = Object.keys(cards).find(k => String(k) === String(courseId));
+            cb((key && cards[key] && cards[key].gpa_bounds) || {});
+        });
+    } catch (e) {
+        cb({});
     }
-    chrome.storage.sync.get("custom_cards", stored => {
-        const cards = (stored && stored["custom_cards"]) || {};
-        const key = Object.keys(cards).find(k => String(k) === String(courseId));
-        cb((key && cards[key] && cards[key].gpa_bounds) || {});
-    });
 }
 
 function writeGpaScale(courseId, bounds, cb) {
-    if (!courseId) {
-        chrome.storage.sync.set({ "gpa_calc_bounds": bounds }, cb);
-        return;
+    try {
+        if (!courseId) {
+            chrome.storage.sync.set({ "gpa_calc_bounds": bounds }, cb);
+            return;
+        }
+        chrome.storage.sync.get("custom_cards", stored => {
+            const cards = { ...((stored && stored["custom_cards"]) || {}) };
+            const key = Object.keys(cards).find(k => String(k) === String(courseId)) || String(courseId);
+            cards[key] = { ...(cards[key] || {}), gpa_bounds: bounds };
+            chrome.storage.sync.set({ "custom_cards": cards }, cb);
+        });
+    } catch (e) {
+        // Nothing can be saved without a live extension context; keep the UI responsive.
+        if (cb) cb();
     }
-    chrome.storage.sync.get("custom_cards", stored => {
-        const cards = { ...((stored && stored["custom_cards"]) || {}) };
-        const key = Object.keys(cards).find(k => String(k) === String(courseId)) || String(courseId);
-        cards[key] = { ...(cards[key] || {}), gpa_bounds: bounds };
-        chrome.storage.sync.set({ "custom_cards": cards }, cb);
-    });
 }
 
 // Drop a course's override so it goes back to the school-wide scale.
@@ -10362,7 +10486,15 @@ function openGpaModal(dashboardContainer, container, container2) {
     });
 
     const close = () => closeGpaModal(dashboardContainer, container, container2);
-    modal.__crKeyHandler = (e) => { if (e.key === "Escape") close(); };
+    modal.__crKeyHandler = (e) => {
+        if (e.key !== "Escape") return;
+        // Canvas' own key handlers act on the same Escape and throw when the dialog they want
+        // to close is not the one that is open ("... reading 'removeListeners'"), so claim the
+        // key for as long as our dialog is up.
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        close();
+    };
     document.addEventListener("keydown", modal.__crKeyHandler);
     modal.querySelector(".cr-gpa-close").addEventListener("click", close);
     modal.addEventListener("mousedown", (e) => { if (e.target === modal) close(); });
@@ -13036,7 +13168,17 @@ function openGlobalSearchModal() {
     requestAnimationFrame(() => input.focus());
     ensureGlobalSearchIndex();
     gsUpdateStatus(true);
-    resultsEl.innerHTML = `<div class="canvasrefined-gs-hint">${getMsg("search_hint", "Start typing to search your modules and assignments.\n@coursename (like @chemistry chapter 5 test) to search a specific course or its homepage\n@grades to open a course's grades page\n@home to jump to your dashboard")}</div>`;
+    resultsEl.innerHTML = globalSearchHintHtml();
+}
+
+// The idle hint. "@mail" is a plain feature, so it is always listed - and once the person half's
+// experiment is on, that one line mentions both in a single sentence.
+function globalSearchHintHtml() {
+    const base = getMsg("search_hint", "Start typing to search your modules and assignments.\n@coursename (like @chemistry chapter 5 test) to search a specific course or its homepage\n@grades to open a course's grades page\n@home to jump to your dashboard");
+    const mail = options.gs_mail_people === true
+        ? getMsg("search_hint_mail_people", "@mail to open your inbox or @mail name to send an email")
+        : getMsg("search_hint_mail", "@mail to open your inbox");
+    return `<div class="canvasrefined-gs-hint">${escapeGlobalSearchHtml(base + "\n" + mail)}</div>`;
 }
 
 function closeGlobalSearchModal() {
@@ -13048,6 +13190,33 @@ function closeGlobalSearchModal() {
 
 function openGlobalSearchResult(item, newTab) {
     if (!item || !item.url) return;
+    if (item.kind === "person" && item.person) {
+        // "Quick compose": open the compose over this page instead of going to the inbox.
+        if (!newTab && options.gs_mail_quick_compose === true) {
+            try {
+                if (typeof window.__crMailQuickCompose === "function"
+                    && window.__crMailQuickCompose(item.person, item.contextCode)) {
+                    gsClearMailRecipient();
+                    closeGlobalSearchModal();
+                    return;
+                }
+            } catch (_) { /* fall through to the inbox route */ }
+        }
+        // Already on the inbox: the mail UI composes in place, no navigation needed.
+        try {
+            if (!newTab && /^\/conversations(?:\/|$)/.test(location.pathname)
+                && typeof window.__crMailComposeTo === "function"
+                && window.__crMailComposeTo(item.person, item.contextCode)) {
+                gsClearMailRecipient();
+                closeGlobalSearchModal();
+                return;
+            }
+        } catch (_) { /* fall through to the navigation */ }
+        // Only when we are actually navigating: the recipient travels through storage and the
+        // compose opens on arrival. Queueing it for the in-place paths left a handoff behind,
+        // which opened a second compose the next time the inbox mounted.
+        gsQueueMailRecipient(item.person, item.contextCode);
+    }
     if (newTab || options.open_in_new_tabs === true) {
         window.open(item.url, "_blank", "noopener");
         const input = document.getElementById("canvasrefined-gs-input");
@@ -13211,6 +13380,8 @@ function gsKindLabel(kind) {
     if (kind === "module") return getMsg("search_type_module", "Module");
     if (kind === "grades") return getMsg("search_type_grades", "Grades");
     if (kind === "home") return getMsg("search_type_home", "Home");
+    if (kind === "person") return getMsg("search_type_person", "Person");
+    if (kind === "inbox") return getMsg("search_type_inbox", "Inbox");
     return prettyModuleItemType(kind);
 }
 
@@ -13802,6 +13973,203 @@ function bindGlobalSearchRows(resultsEl, top) {
     });
 }
 
+/*
+"@mail" in the global search.
+
+`@mail` alone lists the inbox and is a plain feature, always on. `@mail <name>` searches the
+people you are allowed to message - that half is the experiment (`gs_mail_people`), because it
+needs Canvas Mail Refined to compose. Picking a person opens the compose with them in the To
+field, preferring the first course you share with them over a direct message; with the
+"quick compose" option the dialog opens over the page you are on instead of the inbox.
+
+Canvas only returns *people* from a recipient search when a context (course) is given - a bare
+search answers with courses and sections - so the course the user is on is searched first and
+the rest of their active courses are searched in parallel. Results are cached per term for a
+minute: every keystroke re-runs this.
+*/
+const GS_MAIL_PENDING_KEY = "cr_mail_pending_recipient";
+const GS_MAIL_CACHE_MS = 60000;
+const GS_MAIL_MAX_CONTEXTS = 8;
+
+// { term } when the query is the @mail shortcut, else null. The person half is gated at the
+// call site so a bare "@mail" keeps working with the experiment off.
+function gsMailQuery(query) {
+    const match = String(query || "").match(/^@mail(?:\s+([\s\S]*))?$/i);
+    if (!match) return null;
+    return { term: (match[1] || "").trim() };
+}
+
+let gsPeopleContexts = null;
+let gsPeopleContextsPromise = null;
+const gsPeopleCourseNames = new Map();   // course id -> name, for the result rows
+
+// Course codes to search people in, current course first.
+function gsPeopleCourseCodes() {
+    if (gsPeopleContexts) return Promise.resolve(gsPeopleContexts);
+    if (gsPeopleContextsPromise) return gsPeopleContextsPromise;
+    gsPeopleContextsPromise = (async () => {
+        const codes = [];
+        const currentId = getCurrentCourseId();
+        if (currentId != null) codes.push("course_" + currentId);
+        const currentName = courseNameForPeopleSearch(currentId);
+        if (currentName) gsPeopleCourseNames.set(String(currentId), currentName);
+        try {
+            const res = await pageFetch(`${domain}/api/v1/courses?enrollment_state=active&per_page=100`, {
+                headers: { accept: "application/json" },
+            });
+            if (res.ok) {
+                const list = await res.json();
+                (Array.isArray(list) ? list : []).forEach((course) => {
+                    if (!course || !course.id) return;
+                    if (course.name) gsPeopleCourseNames.set(String(course.id), course.name);
+                    const code = "course_" + course.id;
+                    if (!codes.includes(code)) codes.push(code);
+                });
+            }
+        } catch (_) {
+            // Keep whatever we have: the current course alone still finds its people.
+        }
+        gsPeopleContexts = codes;
+        return codes;
+    })();
+    return gsPeopleContextsPromise;
+}
+
+const gsPeopleCache = new Map();
+
+// People matching `term` who can be messaged: [{ id, name, avatar_url, pronouns, courses }].
+async function gsSearchPeople(term) {
+    const key = String(term || "").toLowerCase();
+    if (!key) return [];
+    const cached = gsPeopleCache.get(key);
+    if (cached && Date.now() - cached.at < GS_MAIL_CACHE_MS) return cached.rows;
+
+    const codes = (await gsPeopleCourseCodes()).slice(0, GS_MAIL_MAX_CONTEXTS);
+    const lists = await Promise.all(codes.map(async (code) => {
+        const params = new URLSearchParams({ search: term, per_page: "20", context: code });
+        params.append("permissions[]", "send_messages");
+        try {
+            const res = await pageFetch(`${domain}/api/v1/search/recipients?${params.toString()}`, {
+                headers: { accept: "application/json" },
+            });
+            if (!res.ok) return [];
+            const data = await res.json();
+            return Array.isArray(data) ? data : [];
+        } catch (_) {
+            return [];
+        }
+    }));
+
+    // Merge by user id: the same person turns up once per shared course.
+    const currentCourse = String(getCurrentCourseId() ?? "");
+    const byId = new Map();
+    lists.forEach((list) => {
+        list.forEach((entry) => {
+            if (!entry) return;
+            const id = entry.id;
+            const name = entry.full_name || entry.name;
+            if (id === undefined || id === null || !name) return;
+            // Context hits (course_/section_/group_) are not people.
+            if (typeof id === "string" && /^(course|section|group)_/.test(id)) return;
+            const courseIds = Object.keys(entry.common_courses || {});
+            const courses = courseIds.map(cid => courseNameForPeopleSearch(cid)).filter(Boolean);
+            const existing = byId.get(String(id));
+            if (existing) {
+                existing.courses.push(...courses);
+                existing.courseIds.push(...courseIds);
+            } else byId.set(String(id), {
+                id,
+                name,
+                avatar_url: entry.avatar_url || "",
+                pronouns: entry.pronouns || "",
+                courses: [...courses],
+                courseIds: [...courseIds],
+            });
+        });
+    });
+    const rows = [...byId.values()].map(person => {
+        const courseIds = [...new Set(person.courseIds)];
+        // "First course" means the course the user is in when it is one of them, otherwise the
+        // first one Canvas listed for that person.
+        const ordered = currentCourse && courseIds.includes(currentCourse)
+            ? [currentCourse, ...courseIds.filter(cid => cid !== currentCourse)]
+            : courseIds;
+        return { ...person, courseIds: ordered, courses: [...new Set(person.courses)] };
+    });
+    rows.sort((a, b) => a.name.localeCompare(b.name));
+    gsPeopleCache.set(key, { at: Date.now(), rows });
+    return rows;
+}
+
+// Course name for a course id: the fetched list first, then the search index when warm.
+function courseNameForPeopleSearch(courseId) {
+    if (courseId === null || courseId === undefined) return "";
+    const key = String(courseId);
+    if (gsPeopleCourseNames.has(key)) return gsPeopleCourseNames.get(key);
+    const entry = gsEntries.find(item => item.kind === "course" && String(item.courseId) === key);
+    if (entry && entry.title) return entry.title;
+    const fromCache = gsCache && gsCache.courses && gsCache.courses[key];
+    return (fromCache && fromCache.n) || "";
+}
+
+// The rows shown for "@mail ...": the inbox shortcut, or the people the term matches.
+function gsMailRowsHtml(rows) {
+    return rows.map((item, i) => globalSearchRowHtml(item, i)).join("");
+}
+
+function gsMailInboxRow() {
+    return [{
+        kind: "inbox",
+        cls: "inbox",
+        type: gsKindLabel("inbox"),
+        title: getMsg("gs_mail_inbox", "Inbox"),
+        course: options.gs_mail_people === true
+            ? getMsg("gs_mail_inbox_hint", "Type a name after @mail to message someone")
+            : getMsg("gs_mail_inbox_hint_plain", "Open your Canvas inbox"),
+        url: `${domain}/conversations`,
+    }];
+}
+
+function gsPersonRow(person) {
+    const firstCourseId = (person.courseIds || [])[0];
+    return {
+        kind: "person",
+        cls: "person",
+        type: gsKindLabel("person"),
+        title: person.name,
+        course: person.courses.slice(0, 2).join(" · "),
+        person,
+        // The message goes out as a course message for the first course the person is in rather
+        // than a bare direct message; the compose shows (and can change) that course.
+        contextCode: firstCourseId ? "course_" + firstCourseId : "",
+        // Unique per person (row identity is the URL) and a working deep link on its own.
+        url: `${domain}/conversations?recipient=${encodeURIComponent(person.id)}`,
+    };
+}
+
+// Drop a queued handoff (used when the compose opened in place and nothing needs to travel).
+function gsClearMailRecipient() {
+    try { chrome.storage.local.remove(GS_MAIL_PENDING_KEY); } catch (_) { /* context gone */ }
+}
+
+// Hand a person (and the course to send from) to the mail UI, which opens its compose with
+// them in the To field.
+function gsQueueMailRecipient(person, contextCode) {
+    if (!person || person.id === undefined || person.id === null) return;
+    try {
+        chrome.storage.local.set({
+            [GS_MAIL_PENDING_KEY]: {
+                id: person.id,
+                name: person.name || String(person.id),
+                avatar_url: person.avatar_url || "",
+                pronouns: person.pronouns || "",
+                contextCode: contextCode || "",
+                at: Date.now(),
+            },
+        });
+    } catch (_) { /* extension context gone */ }
+}
+
 // Never awaits the network: searches whatever the live index holds right now (the
 // persisted cache on a warm load, partially-filled during a cold build) so results
 // appear as courses land instead of after the whole index is ready.
@@ -13811,7 +14179,7 @@ async function runGlobalSearch(query, resultsEl) {
     const indexing = gsIsIndexing();
 
     if (!query) {
-        resultsEl.innerHTML = `<div class="canvasrefined-gs-hint">${getMsg("search_hint", "Start typing to search your modules and assignments.\n@coursename (like @chemistry chapter 5 test) to search a specific course or its homepage\n@grades to open a course's grades page\n@home to jump to your dashboard")}</div>`;
+        resultsEl.innerHTML = globalSearchHintHtml();
         return [];
     }
 
@@ -13830,6 +14198,44 @@ async function runGlobalSearch(query, resultsEl) {
         resultsEl.innerHTML = homeRows.map((item, i) => globalSearchRowHtml(item, i)).join("");
         bindGlobalSearchRows(resultsEl, homeRows);
         return homeRows;
+    }
+
+    // "@mail" / "@mail name": the inbox (always), or people you can message (experiment).
+    const mailQuery = gsMailQuery(query);
+    if (mailQuery) {
+        if (!mailQuery.term) {
+            const inboxRows = gsMailInboxRow();
+            resultsEl.innerHTML = gsMailRowsHtml(inboxRows);
+            bindGlobalSearchRows(resultsEl, inboxRows);
+            return inboxRows;
+        }
+        if (options.gs_mail_people !== true) {
+            resultsEl.innerHTML = `<div class="canvasrefined-gs-hint">${getMsg("gs_mail_people_off", "Searching people with @mail is an experiment. Turn it on in the popup's Experiments tab, or type @mail on its own to open your inbox.")}</div>`;
+            return [];
+        }
+        // The compose this ends in is the mail revamp's, so without it there is nothing to do.
+        if (options.canvas_mail !== true) {
+            resultsEl.innerHTML = `<div class="canvasrefined-gs-hint">${getMsg("gs_mail_needs_mail_hint", "Messaging someone with @mail needs Canvas Mail Refined. Turn it on in the popup's Experiments tab.")}</div>`;
+            return [];
+        }
+        // One letter matches half the school and costs a request per course; ask for more.
+        if (mailQuery.term.length < 2) {
+            resultsEl.innerHTML = `<div class="canvasrefined-gs-hint">${getMsg("gs_mail_keep_typing", "Keep typing a name after @mail to search people.")}</div>`;
+            return [];
+        }
+        resultsEl.innerHTML = `<div class="canvasrefined-gs-loading">${getMsg("gs_mail_searching", "Searching for people…")}</div>`;
+        const people = await gsSearchPeople(mailQuery.term);
+        // The modal can be closed, or the query changed, while the request was out.
+        const live = document.getElementById("canvasrefined-gs-input");
+        if (!live || live.value.trim() !== query) return [];
+        if (!people.length) {
+            resultsEl.innerHTML = `<div class="canvasrefined-gs-hint">${getMsg("gs_mail_no_people", "Nobody you can message matches \"{{QUERY}}\".").replace("{{QUERY}}", escapeGlobalSearchHtml(mailQuery.term))}</div>`;
+            return [];
+        }
+        const personRows = people.map(gsPersonRow);
+        resultsEl.innerHTML = gsMailRowsHtml(personRows);
+        bindGlobalSearchRows(resultsEl, personRows);
+        return personRows;
     }
     if (!index.length) {
         resultsEl.innerHTML = indexing
@@ -14122,7 +14528,10 @@ function changeFavicon() {
     if (options.tab_icons !== true || quizSafeModeActive()) return;
     let match = current_page.match(/courses\/(?<id>\d*)/);
     if (match && match.groups.id && options.custom_cards_3[match.groups.id]?.color) {
-        document.querySelector('link[rel="icon"').href = `data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" fill="white" width="128px" height="128px" viewBox="-192 -192 2304.00 2304.00" stroke="white"><g stroke-width="0"><rect x="-192" y="-192" width="2304.00" height="2304.00" rx="0" fill="${options.custom_cards_3[match.groups.id].color.replace("#", "%23")}" strokewidth="0"/></g><g stroke-linecap="round" stroke-linejoin="round"/><g> <path d="M958.568 277.97C1100.42 277.97 1216.48 171.94 1233.67 34.3881 1146.27 12.8955 1054.57 0 958.568 0 864.001 0 770.867 12.8955 683.464 34.3881 700.658 171.94 816.718 277.97 958.568 277.97ZM35.8207 682.031C173.373 699.225 279.403 815.285 279.403 957.136 279.403 1098.99 173.373 1215.05 35.8207 1232.24 12.8953 1144.84 1.43262 1051.7 1.43262 957.136 1.43262 862.569 12.8953 769.434 35.8207 682.031ZM528.713 957.142C528.713 1005.41 489.581 1044.55 441.31 1044.55 393.038 1044.55 353.907 1005.41 353.907 957.142 353.907 908.871 393.038 869.74 441.31 869.74 489.581 869.74 528.713 908.871 528.713 957.142ZM1642.03 957.136C1642.03 1098.99 1748.06 1215.05 1885.61 1232.24 1908.54 1144.84 1920 1051.7 1920 957.136 1920 862.569 1908.54 769.434 1885.61 682.031 1748.06 699.225 1642.03 815.285 1642.03 957.136ZM1567.51 957.142C1567.51 1005.41 1528.38 1044.55 1480.11 1044.55 1431.84 1044.55 1392.71 1005.41 1392.71 957.142 1392.71 908.871 1431.84 869.74 1480.11 869.74 1528.38 869.74 1567.51 908.871 1567.51 957.142ZM958.568 1640.6C816.718 1640.6 700.658 1746.63 683.464 1884.18 770.867 1907.11 864.001 1918.57 958.568 1918.57 1053.14 1918.57 1146.27 1907.11 1233.67 1884.18 1216.48 1746.63 1100.42 1640.6 958.568 1640.6ZM1045.98 1480.11C1045.98 1528.38 1006.85 1567.51 958.575 1567.51 910.304 1567.51 871.172 1528.38 871.172 1480.11 871.172 1431.84 910.304 1392.71 958.575 1392.71 1006.85 1392.71 1045.98 1431.84 1045.98 1480.11ZM1045.98 439.877C1045.98 488.148 1006.85 527.28 958.575 527.28 910.304 527.28 871.172 488.148 871.172 439.877 871.172 391.606 910.304 352.474 958.575 352.474 1006.85 352.474 1045.98 391.606 1045.98 439.877ZM1441.44 1439.99C1341.15 1540.29 1333.98 1697.91 1418.52 1806.8 1579 1712.23 1713.68 1577.55 1806.82 1418.5 1699.35 1332.53 1541.74 1339.7 1441.44 1439.99ZM1414.21 1325.37C1414.21 1373.64 1375.08 1412.77 1326.8 1412.77 1278.53 1412.77 1239.4 1373.64 1239.4 1325.37 1239.4 1277.1 1278.53 1237.97 1326.8 1237.97 1375.08 1237.97 1414.21 1277.1 1414.21 1325.37ZM478.577 477.145C578.875 376.846 586.039 219.234 501.502 110.339 341.024 204.906 206.338 339.592 113.203 498.637 220.666 584.607 378.278 576.01 478.577 477.145ZM679.155 590.32C679.155 638.591 640.024 677.723 591.752 677.723 543.481 677.723 504.349 638.591 504.349 590.32 504.349 542.048 543.481 502.917 591.752 502.917 640.024 502.917 679.155 542.048 679.155 590.32ZM1440 475.712C1540.3 576.01 1697.91 583.174 1806.8 498.637 1712.24 338.159 1577.55 203.473 1418.51 110.339 1332.54 217.801 1341.13 375.413 1440 475.712ZM1414.21 590.32C1414.21 638.591 1375.08 677.723 1326.8 677.723 1278.53 677.723 1239.4 638.591 1239.4 590.32 1239.4 542.048 1278.53 502.917 1326.8 502.917 1375.08 502.917 1414.21 542.048 1414.21 590.32ZM477.145 1438.58C376.846 1338.28 219.234 1331.12 110.339 1415.65 204.906 1576.13 339.593 1710.82 498.637 1805.39 584.607 1696.49 577.443 1538.88 477.145 1438.58ZM679.155 1325.37C679.155 1373.64 640.024 1412.77 591.752 1412.77 543.481 1412.77 504.349 1373.64 504.349 1325.37 504.349 1277.1 543.481 1237.97 591.752 1237.97 640.024 1237.97 679.155 1277.1 679.155 1325.37Z"/></g></svg>`;
+        // The selector used to be missing its closing bracket, which made querySelector throw
+        // a SyntaxError on every page with a course colour set.
+        const icon = document.querySelector('link[rel="icon"]');
+        if (icon) icon.href = `data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" fill="white" width="128px" height="128px" viewBox="-192 -192 2304.00 2304.00" stroke="white"><g stroke-width="0"><rect x="-192" y="-192" width="2304.00" height="2304.00" rx="0" fill="${options.custom_cards_3[match.groups.id].color.replace("#", "%23")}" strokewidth="0"/></g><g stroke-linecap="round" stroke-linejoin="round"/><g> <path d="M958.568 277.97C1100.42 277.97 1216.48 171.94 1233.67 34.3881 1146.27 12.8955 1054.57 0 958.568 0 864.001 0 770.867 12.8955 683.464 34.3881 700.658 171.94 816.718 277.97 958.568 277.97ZM35.8207 682.031C173.373 699.225 279.403 815.285 279.403 957.136 279.403 1098.99 173.373 1215.05 35.8207 1232.24 12.8953 1144.84 1.43262 1051.7 1.43262 957.136 1.43262 862.569 12.8953 769.434 35.8207 682.031ZM528.713 957.142C528.713 1005.41 489.581 1044.55 441.31 1044.55 393.038 1044.55 353.907 1005.41 353.907 957.142 353.907 908.871 393.038 869.74 441.31 869.74 489.581 869.74 528.713 908.871 528.713 957.142ZM1642.03 957.136C1642.03 1098.99 1748.06 1215.05 1885.61 1232.24 1908.54 1144.84 1920 1051.7 1920 957.136 1920 862.569 1908.54 769.434 1885.61 682.031 1748.06 699.225 1642.03 815.285 1642.03 957.136ZM1567.51 957.142C1567.51 1005.41 1528.38 1044.55 1480.11 1044.55 1431.84 1044.55 1392.71 1005.41 1392.71 957.142 1392.71 908.871 1431.84 869.74 1480.11 869.74 1528.38 869.74 1567.51 908.871 1567.51 957.142ZM958.568 1640.6C816.718 1640.6 700.658 1746.63 683.464 1884.18 770.867 1907.11 864.001 1918.57 958.568 1918.57 1053.14 1918.57 1146.27 1907.11 1233.67 1884.18 1216.48 1746.63 1100.42 1640.6 958.568 1640.6ZM1045.98 1480.11C1045.98 1528.38 1006.85 1567.51 958.575 1567.51 910.304 1567.51 871.172 1528.38 871.172 1480.11 871.172 1431.84 910.304 1392.71 958.575 1392.71 1006.85 1392.71 1045.98 1431.84 1045.98 1480.11ZM1045.98 439.877C1045.98 488.148 1006.85 527.28 958.575 527.28 910.304 527.28 871.172 488.148 871.172 439.877 871.172 391.606 910.304 352.474 958.575 352.474 1006.85 352.474 1045.98 391.606 1045.98 439.877ZM1441.44 1439.99C1341.15 1540.29 1333.98 1697.91 1418.52 1806.8 1579 1712.23 1713.68 1577.55 1806.82 1418.5 1699.35 1332.53 1541.74 1339.7 1441.44 1439.99ZM1414.21 1325.37C1414.21 1373.64 1375.08 1412.77 1326.8 1412.77 1278.53 1412.77 1239.4 1373.64 1239.4 1325.37 1239.4 1277.1 1278.53 1237.97 1326.8 1237.97 1375.08 1237.97 1414.21 1277.1 1414.21 1325.37ZM478.577 477.145C578.875 376.846 586.039 219.234 501.502 110.339 341.024 204.906 206.338 339.592 113.203 498.637 220.666 584.607 378.278 576.01 478.577 477.145ZM679.155 590.32C679.155 638.591 640.024 677.723 591.752 677.723 543.481 677.723 504.349 638.591 504.349 590.32 504.349 542.048 543.481 502.917 591.752 502.917 640.024 502.917 679.155 542.048 679.155 590.32ZM1440 475.712C1540.3 576.01 1697.91 583.174 1806.8 498.637 1712.24 338.159 1577.55 203.473 1418.51 110.339 1332.54 217.801 1341.13 375.413 1440 475.712ZM1414.21 590.32C1414.21 638.591 1375.08 677.723 1326.8 677.723 1278.53 677.723 1239.4 638.591 1239.4 590.32 1239.4 542.048 1278.53 502.917 1326.8 502.917 1375.08 502.917 1414.21 542.048 1414.21 590.32ZM477.145 1438.58C376.846 1338.28 219.234 1331.12 110.339 1415.65 204.906 1576.13 339.593 1710.82 498.637 1805.39 584.607 1696.49 577.443 1538.88 477.145 1438.58ZM679.155 1325.37C679.155 1373.64 640.024 1412.77 591.752 1412.77 543.481 1412.77 504.349 1373.64 504.349 1325.37 504.349 1277.1 543.481 1237.97 591.752 1237.97 640.024 1237.97 679.155 1277.1 679.155 1325.37Z"/></g></svg>`;
     }
 }
 
@@ -14583,6 +14992,8 @@ async function getGaCalcSettings(courseId) {
 function saveGaCalcSettings() {
     const courseId = getCurrentCourseId();
     if (courseId == null || !gaCalc) return;
+    // Settings loaded for one course must never be persisted under another course's key.
+    if (gaCalcCourseId != null && String(gaCalcCourseId) !== String(courseId)) return;
     chrome.storage.local.set({ [gaCalcStorageKey(courseId)]: gaCalc });
 }
 
@@ -14595,6 +15006,7 @@ let gaIfCounter = 0;         // unique ids for user-added groups/assignments
 let gaOriginalFinalHtml = null; // Total row's original grade span innerHTML, for restore
 let gaTab = "overview";     // active panel tab: "overview" | "calc" | "heatmap"
 let gaCalc = null;           // final-grade calculator settings for this course
+let gaCalcCourseId = null;   // the course those settings belong to
 let gaCourseId = null;       // course whose data is cached
 let gaData = null;           // computed data for the current course
 let gaLoading = false;
@@ -14606,16 +15018,50 @@ function gradeAnalyticsActive() {
 
 // Data is read from the #grades_summary table the page already rendered: instant
 // even for huge courses, and always matching what the user sees.
-function gaWaitForGradesTable(timeoutMs = 15000) {
+//
+// The catch: Canvas swaps the page content *after* the URL changes, so for a moment after an
+// SPA navigation the previous course's table is still attached. Reading it then filed one
+// course's assignments under the next course's id (grade analytics and the Imagine-If table
+// showed the wrong course's grades until a reload). The outgoing table is remembered here so
+// the wait can tell "not drawn yet" from "the course we just left".
+let gaStaleTable = null;
+let gaStaleTableSig = "";
+
+// Row identity of a grades table: row count plus the row ids Canvas gives each submission.
+function gaGradesTableSig(table) {
+    if (!table) return "";
+    const rows = table.querySelectorAll("tr.student_assignment");
+    return rows.length + ":" + Array.from(rows, tr => tr.id || "").join(",");
+}
+
+function gaRememberStaleTable() {
+    const table = document.querySelector("#grades_summary");
+    if (!table) return;
+    gaStaleTable = table;
+    gaStaleTableSig = gaGradesTableSig(table);
+}
+
+// courseId: the course the caller is loading. The wait rejects a table that still belongs to
+// the course we navigated away from, and gives up as soon as the URL moves on.
+function gaWaitForGradesTable(courseId, timeoutMs = 15000) {
     return new Promise((resolve, reject) => {
         const ready = () => {
             const table = document.querySelector("#grades_summary");
-            return table && table.querySelector("tr.student_assignment") ? table : null;
+            if (!table || !table.querySelector("tr.student_assignment")) return null;
+            // Still the outgoing course's table, and Canvas has not replaced its rows yet.
+            if (table === gaStaleTable && gaGradesTableSig(table) === gaStaleTableSig) return null;
+            return table;
         };
         const found = ready();
         if (found) { resolve(found); return; }
         const started = Date.now();
         const timer = setInterval(() => {
+            // Navigated away while waiting: stop, and let the new course's own load run.
+            if (courseId != null && getCurrentCourseId() !== courseId) {
+                clearInterval(timer);
+                resolve(null);
+                return;
+            }
             const table = ready();
             if (table) { clearInterval(timer); resolve(table); }
             else if (Date.now() - started > timeoutMs) {
@@ -14626,18 +15072,55 @@ function gaWaitForGradesTable(timeoutMs = 15000) {
     });
 }
 
+/*
+Canvas draws the grades table in pieces: the assignment rows first, then each group's total
+row, then the Total. Parsing the first snapshot therefore produced a points-only grade with no
+group weights (91.03% where Canvas says 90.96%), and if no further DOM change woke the panel
+it stayed that number for the rest of the visit. Wait for the table to stop changing instead of
+trusting whichever snapshot happens to be ready.
+*/
+function gaWaitForStableGradesTable(courseId, timeoutMs = 4000) {
+    return new Promise((resolve) => {
+        const started = Date.now();
+        let last = gaGradesTableSig(document.querySelector("#grades_summary"));
+        let agree = 0;
+        const tick = () => {
+            if (courseId != null && getCurrentCourseId() !== courseId) { resolve(null); return; }
+            const table = document.querySelector("#grades_summary");
+            const sig = gaGradesTableSig(table);
+            // Two polls with the same rows (the Total row is part of the signature) = settled.
+            if (table && sig === last && table.querySelector("tr.student_assignment")) agree++;
+            else { agree = 0; last = sig; }
+            if (agree >= 2) { resolve(table); return; }
+            if (Date.now() - started > timeoutMs) { resolve(table); return; }
+            setTimeout(tick, 250);
+        };
+        setTimeout(tick, 250);
+    });
+}
+
 function watchGradeAnalytics() {
     if (!gradeAnalyticsActive()) {
         removeGradeAnalyticsPanel();
         if (gaObserver) { gaObserver.disconnect(); gaObserver = null; }
+        // The snapshot belongs to the grades page we are leaving: keeping it made the next
+        // visit (another course, or the same one later) render stale numbers.
+        gaData = null;
+        gaCourseId = null;
+        gaCalc = null;
+        gaScenario = null;
         return;
     }
-    // SPA navigation to another course: drop the previous course's data.
+    // SPA navigation to another course: drop the previous course's data. Canvas has not
+    // swapped the content yet, so the table in the DOM right now is the one we are leaving -
+    // remember it, or the loader below reads it and files it under the new course.
     const courseId = getCurrentCourseId();
     if (gaCourseId !== null && gaCourseId !== courseId) {
+        gaRememberStaleTable();
         gaData = null;
         gaCourseId = null;
         gaCalc = null; // per-course final-calculator settings
+        gaScenario = null; // the Imagine-If working copy belongs to the course it came from
         removeGradeAnalyticsPanel();
     }
     if (!gaObserver) {
@@ -14648,9 +15131,13 @@ function watchGradeAnalytics() {
     scheduleGradeAnalyticsSync();
     // Restore the stored open/Y-axis/calculator state, then place the panel.
     Promise.all([getGradeAnalyticsOpenState(), getGradeAnalyticsFitY(), getGaCalcSettings(courseId)]).then(([open, fit, calc]) => {
+        // The storage read can finish after the user has already moved on; applying it then
+        // painted (and later saved) one course's calculator settings into another course.
+        if (getCurrentCourseId() !== courseId) return;
         gaOpen = open;
         gaFitY = fit;
         gaCalc = calc;
+        gaCalcCourseId = courseId;
         const panel = ensureGradeAnalyticsPanel();
         if (panel) applyGaCalcState(panel);
         if (gaOpen && gaData) renderGradeAnalytics();
@@ -14676,6 +15163,15 @@ function syncGradeAnalyticsUI() {
         gaRenderImagineIf();
         gaApplyImagineTotal();
     }
+    // The table grew (or was redrawn) since we parsed it - a partial first pass must not be
+    // what the panel reports. Imagine-If rewrites the table itself, so never re-derive then.
+    if (!gaImagineIf && !gaLoading && gaData && gaData.sig && gaCourseId === getCurrentCourseId()) {
+        const table = document.querySelector("#grades_summary");
+        if (table && gaGradesTableSig(table) !== gaData.sig) {
+            loadGradeAnalytics();
+            return;
+        }
+    }
     // A 0-width canvas means "never drawn" (panel was hidden or unsized), so
     // redraw now that layout is real.
     if (gaOpen && gaData) {
@@ -14692,6 +15188,8 @@ function removeGradeAnalyticsPanel() {
     if (gaChartObserver) { gaChartObserver.disconnect(); gaChartObserver = null; }
     gaClearImagineUI();
     gaRestoreImagineTotal();
+    // The open Imagine-If scenario belongs to the table it was built from.
+    gaScenario = null;
     document.getElementById("canvasrefined-grade-analytics")?.remove();
 }
 
@@ -14861,30 +15359,54 @@ function ensureGradeAnalyticsPanel() {
         const line = panel.querySelector("#canvasrefined-ga-line");
         if ((pie && pie.width === 0) || (line && line.width === 0)) renderGradeAnalytics();
     });
-    gaChartObserver.observe(panel.querySelector("#canvasrefined-ga-pie").parentNode);
-    gaChartObserver.observe(panel.querySelector("#canvasrefined-ga-line").parentNode);
+    // Canvas can replace part of the panel while it re-renders; observing a null node threw.
+    const pieHost = panel.querySelector("#canvasrefined-ga-pie")?.parentNode;
+    const lineHost = panel.querySelector("#canvasrefined-ga-line")?.parentNode;
+    if (pieHost) gaChartObserver.observe(pieHost);
+    if (lineHost) gaChartObserver.observe(lineHost);
     return panel;
 }
 
 async function loadGradeAnalytics() {
     const courseId = getCurrentCourseId();
     if (courseId == null) return;
+    // Canvas re-renders call this repeatedly; a second run must not race the first, or the
+    // slower one overwrites newer data.
+    if (gaLoading) return;
     gaLoading = true;
     const status = document.getElementById("canvasrefined-ga-status");
-    if (status) status.textContent = chrome.i18n.getMessage("reading_grade_data") || "Reading grade data…";
+    if (status) status.textContent = getMsg("reading_grade_data", "Reading grade data…");
     try {
-        const table = await gaWaitForGradesTable();
+        const table = await gaWaitForGradesTable(courseId);
+        // The wait can outlive an SPA navigation: never file one course's table under another
+        // course's id. A null table means "navigated away" - the new page's own load runs.
+        if (!table || getCurrentCourseId() !== courseId) return;
+        const settled = await gaWaitForStableGradesTable(courseId);
+        if (!settled || getCurrentCourseId() !== courseId) return;
+        gaStaleTable = null;
+        gaStaleTableSig = "";
         gaCourseId = courseId;
-        gaData = computeGradeAnalyticsFromPage(table);
-        gaLoading = false;
+        gaData = computeGradeAnalyticsFromPage(settled);
         renderGradeAnalytics();
+        // Belt and braces: if Canvas adds anything after the quiet window, redo it once rather
+        // than leaving the panel on a snapshot that predates the last rows.
+        setTimeout(() => {
+            if (gaLoading || gaImagineIf || !gaData) return;
+            const live = document.querySelector("#grades_summary");
+            if (!live || getCurrentCourseId() !== gaCourseId) return;
+            if (gaGradesTableSig(live) !== gaData.sig) loadGradeAnalytics();
+        }, 700);
     } catch (err) {
         logError(err);
         const s = document.getElementById("canvasrefined-ga-status");
-        if (s) s.textContent = (chrome.i18n.getMessage("grade_analytics_failed") || "Grade Analytics failed to load: {{ERROR}}").replace("{{ERROR}}", err && err.message ? err.message : err);
+        if (s) s.textContent = getMsg("grade_analytics_failed", "Grade Analytics failed to load: {{ERROR}}").replace("{{ERROR}}", err && err.message ? err.message : err);
     } finally {
         gaLoading = false;
     }
+    // A navigation during the wait bailed out above and left the new course's panel empty:
+    // that course's own load was turned away by the gaLoading guard, so run it now.
+    const now = getCurrentCourseId();
+    if (now != null && now !== courseId && !gaData && gradeAnalyticsActive()) loadGradeAnalytics();
 }
 
 // One assignment row of #grades_summary. The hidden original_score span holds the
@@ -14934,14 +15456,132 @@ function gaParseAssignmentRow(tr) {
     };
 }
 
-function computeGradeAnalyticsFromPage(table) {
-    // Group weights come from the "group total" summary rows.
-    const groupWeight = {};
+/*
+Assignment-group drop rules.
+
+Canvas applies each group's rules ("drop the lowest 2", "drop the highest 1", "never drop")
+before it totals the group, and the group row prints the result it kept:
+"171.58 / 189.50". Summing the group's rows ignores those rules, so on a group with a drop
+rule our total was too high (dropping a 10/10 removes 10 points of score *and* 10 of
+possible), and everything derived from it - the running grade, the Imagine-If total - was
+wrong by that much. On a real course here: Formative 91.02% vs Canvas' 90.54%, total 91.02%
+vs 90.96%.
+
+The page never names the rule, but it prints the kept pair, so the rule can be identified:
+find the rows whose score and points are exactly the difference between our sum and Canvas'
+pair. Rank-based rules (the usual ones) are recovered as a rule, so the Imagine-If can re-rank
+edited scores the way Canvas does; anything else falls back to the identified rows.
+*/
+// gid -> { weight, score, possible } straight from the group total rows.
+function gaParseGroupTotals(table) {
+    const map = new Map();
     for (const tr of table.querySelectorAll("tr.group_total")) {
-        const gid = tr.querySelector(".assignment_group_id")?.textContent.trim();
-        const w = parseFloat((tr.querySelector(".group_weight")?.textContent || "").trim());
-        if (gid) groupWeight[gid] = isFinite(w) ? w : 0;
+        const gid = (tr.querySelector(".assignment_group_id")?.textContent || "").trim();
+        if (!gid) continue;
+        const weight = parseFloat((tr.querySelector(".group_weight")?.textContent || "").trim());
+        // "171.58 / 189.50" = the score and points Canvas kept after its drop rules.
+        const pair = (tr.querySelector(".details .points_possible")?.textContent || "")
+            .replace(/,/g, "")
+            .match(/(-?\d+(?:\.\d+)?)\s*\/\s*(-?\d+(?:\.\d+)?)/);
+        map.set(gid, {
+            weight: isFinite(weight) ? weight : 0,
+            score: pair ? parseFloat(pair[1]) : null,
+            possible: pair ? parseFloat(pair[2]) : null,
+        });
     }
+    return map;
+}
+
+function gaDropMatches(set, dScore, dPoints) {
+    let score = 0, points = 0;
+    for (const a of set) { score += a.score; points += a.points; }
+    return Math.abs(score - dScore) < 0.02 && Math.abs(points - dPoints) < 0.02;
+}
+
+/*
+Which rows add up to the difference between our sum and the pair Canvas printed for the group.
+Only small subsets are searched: a rule drops a handful, and requiring an exact (score,
+points) match keeps a coincidence from silently removing the wrong work.
+*/
+function gaDropSubset(list, dScore, dPoints) {
+    if (list.length < 2) return null;
+    const idx = [];
+    const search = (start, size) => {
+        if (idx.length === size) {
+            const set = idx.map(i => list[i]);
+            return gaDropMatches(set, dScore, dPoints) ? set : null;
+        }
+        for (let i = start; i < list.length; i++) {
+            idx.push(i);
+            const hit = search(i + 1, size);
+            idx.pop();
+            if (hit) return hit;
+        }
+        return null;
+    };
+    for (let size = 1; size <= Math.min(3, list.length - 1); size++) {
+        const hit = search(0, size);
+        if (hit) return hit;
+    }
+    return null;
+}
+
+/*
+A rank rule ("drop the highest 1") is only claimed when the dropped rows sit strictly above or
+below everything that was kept. With a tie on the boundary, Canvas' own tie-break decides
+which row goes, and pretending to know it would move the total the wrong way after an edit -
+so those stay a plain "these rows were dropped" set.
+*/
+function gaDropRuleFor(list, found) {
+    const droppedSet = new Set(found);
+    const kept = list.filter(a => !droppedSet.has(a));
+    if (!kept.length || !found.length) return null;
+    const pct = a => a.score / a.points;
+    const maxDropped = Math.max(...found.map(pct));
+    const minDropped = Math.min(...found.map(pct));
+    const maxKept = Math.max(...kept.map(pct));
+    const minKept = Math.min(...kept.map(pct));
+    if (minDropped > maxKept) return { kind: "high", n: found.length };
+    if (maxDropped < minKept) return { kind: "low", n: found.length };
+    return null;
+}
+
+// Which rows Canvas left out of a group, and the rank rule that explains them when there is
+// one. Returns { dropped: Set(row), rules: Map(gid -> {kind: "high"|"low", n}) }.
+function gaAnalyzeGroupDrops(rows, groupTotals) {
+    const dropped = new Set();
+    const rules = new Map();
+    const byGroup = new Map();
+    for (const a of rows) {
+        if (a.score == null || !(a.points > 0)) continue;
+        const gid = String(a.gid || "");
+        const list = byGroup.get(gid);
+        if (list) list.push(a); else byGroup.set(gid, [a]);
+    }
+    for (const [gid, list] of byGroup) {
+        const totals = groupTotals.get(gid);
+        if (!totals || totals.score == null || totals.possible == null) continue;
+        let score = 0, points = 0;
+        for (const a of list) { score += a.score; points += a.points; }
+        const dScore = score - totals.score;
+        const dPoints = points - totals.possible;
+        // Nothing dropped (or nothing graded to drop).
+        if (Math.abs(dPoints) < 0.005) continue;
+        const found = gaDropSubset(list, dScore, dPoints);
+        if (!found) continue;
+        found.forEach(a => dropped.add(a));
+        const rule = gaDropRuleFor(list, found);
+        if (rule) rules.set(gid, rule);
+    }
+    return { dropped, rules };
+}
+
+function computeGradeAnalyticsFromPage(table) {
+    // Group weights (and the kept score/possible pair each group prints) come from the
+    // "group total" summary rows.
+    const groupTotals = gaParseGroupTotals(table);
+    const groupWeight = {};
+    for (const [gid, g] of groupTotals) groupWeight[gid] = g.weight;
     const totalWeight = Object.values(groupWeight).reduce((s, w) => s + w, 0);
 
     // Use the page's own Total so the stat always matches.
@@ -14953,10 +15593,16 @@ function computeGradeAnalyticsFromPage(table) {
     const rows = [...table.querySelectorAll("tr.student_assignment")]
         .filter(tr => !tr.classList.contains("group_total") && !tr.classList.contains("final_grade"))
         .map(gaParseAssignmentRow);
+    // Rows a group's drop rule leaves out are not part of Canvas' maths either.
+    const { dropped: droppedRows } = gaAnalyzeGroupDrops(rows, groupTotals);
 
     const counts = GA_BUCKETS.map(() => 0);
     let ungraded = 0;
+    // graded: every piece of graded work (what the "Graded" card counts).
+    // counted: the same list minus the rows a drop rule throws away - only that list feeds the
+    // running grade, so the numbers match Canvas while the counts still describe the course.
     const graded = [];
+    const counted = [];
     for (const a of rows) {
         if (a.points == null || a.points <= 0) continue; // no points possible
         if (a.score == null) { ungraded++; continue; }    // unposted / unsubmitted
@@ -14964,12 +15610,13 @@ function computeGradeAnalyticsFromPage(table) {
         const pct = (a.score / a.points) * 100;
         const idx = GA_BUCKETS.findIndex(b => pct >= b.min && pct < b.max);
         counts[idx >= 0 ? idx : GA_BUCKETS.length - 1]++;
+        if (!droppedRows.has(a)) counted.push(a);
     }
 
     // Sort graded work by due date for the timeline. Due strings have no year, so
     // each rotation r maps a month to (mon - r) mod 12; the rotation with the least
     // backward drift in row order wins, and undated rows inherit a neighbour's key.
-    const parsed = graded.map(a => gaParseDueDate(a.dueTitle || a.due));
+    const parsed = counted.map(a => gaParseDueDate(a.dueTitle || a.due));
     const rotationCost = (r) => {
         let cost = 0, prev = null;
         for (const d of parsed) {
@@ -14997,15 +15644,15 @@ function computeGradeAnalyticsFromPage(table) {
     for (let i = 0; i < keys.length; i++) { if (keys[i] == null) keys[i] = lastKey; else lastKey = keys[i]; }
     let nextKey = null;
     for (let i = keys.length - 1; i >= 0; i--) { if (keys[i] == null) keys[i] = nextKey; else nextKey = keys[i]; }
-    const order = graded.map((_, i) => i).sort((x, y) => {
+    const order = counted.map((_, i) => i).sort((x, y) => {
         const kx = keys[x], ky = keys[y];
         if (!kx || !ky) return x - y;
         for (let j = 0; j < 3; j++) if (kx[j] !== ky[j]) return kx[j] - ky[j];
         return x - y;
     });
-    const sortedGraded = order.map(i => graded[i]);
-    graded.length = 0;
-    graded.push(...sortedGraded);
+    const sortedCounted = order.map(i => counted[i]);
+    counted.length = 0;
+    counted.push(...sortedCounted);
 
     // Running grade per Canvas's GradeCalculator: Σ(group pct × weight) over graded
     // groups, scaled to 100% when those weights total < 100. Points-based courses
@@ -15016,7 +15663,7 @@ function computeGradeAnalyticsFromPage(table) {
         for (const g of Object.values(running)) { s += g.score; p += g.pts; }
         return p > 0 ? (s / p) * 100 : null;
     };
-    const points = graded.map(a => {
+    const points = counted.map(a => {
         const r = (running[a.gid] ||= { score: 0, pts: 0 });
         r.score += a.score;
         r.pts += a.points;
@@ -15053,12 +15700,20 @@ function computeGradeAnalyticsFromPage(table) {
         const to = points[points.length - 1].grade;
         if (from != null && to != null) trend = to - from;
     }
+    // The page's own Total is authoritative; the recomputed series (which now honours the
+    // group drop rules) is the stand-in for the moment before that row renders.
+    const computed = points.length ? points[points.length - 1].grade : null;
     return {
         counts,
         ungraded,
         graded: graded.length,
         avg: pcts.length ? pcts.reduce((s, p) => s + p, 0) / pcts.length : null,
-        current: pageTotal != null ? pageTotal : (points.length ? points[points.length - 1].grade : null),
+        current: pageTotal != null ? pageTotal : computed,
+        // Row identity of the table this was parsed from: Canvas draws the grades page in
+        // pieces, and the first parse can land before the Total row exists. Keeping the
+        // signature lets a later sync notice and re-derive instead of showing that number
+        // forever (the "Overall grade" card read 91.03% while the page said 90.96%).
+        sig: gaGradesTableSig(table),
         trend,
         points,
     };
@@ -15685,13 +16340,14 @@ function gaImagineTableSig() {
 function gaBuildImagineScenario() {
     const table = document.querySelector("#grades_summary");
     if (!table) return null;
+    const groupTotals = gaParseGroupTotals(table);
     const groups = [];
     for (const tr of table.querySelectorAll("tr.group_total")) {
         const gid = (tr.querySelector(".assignment_group_id")?.textContent || "").trim();
         if (!gid) continue;
         const name = (tr.querySelector("th.title")?.textContent || "").trim() || ("Group " + gid);
-        const w = parseFloat((tr.querySelector(".group_weight")?.textContent || "").trim());
-        groups.push({ gid, name, weight: isFinite(w) ? w : 0 });
+        const totals = groupTotals.get(gid);
+        groups.push({ gid, name, weight: totals ? totals.weight : 0 });
     }
     const assignments = [];
     for (const tr of table.querySelectorAll("tr.student_assignment")) {
@@ -15705,11 +16361,71 @@ function gaBuildImagineScenario() {
             gid: (a.gid || "").trim(),
         });
     }
+    // The group's drop rule travels with the scenario so edited scores are re-ranked the way
+    // Canvas does; when the rule could not be identified, the rows it left out stay marked.
+    const { dropped, rules } = gaAnalyzeGroupDrops(assignments, groupTotals);
+    dropped.forEach(a => { a.dropped = true; });
+    for (const g of groups) {
+        const rule = rules.get(String(g.gid));
+        if (rule) g.rule = rule;
+    }
     return { groups, assignments };
 }
 
-// Scenario total, computed from scratch (never read from the page): only rows with
-// a score, positive points possible and a live group count.
+/*
+Per-group { score, pts } for the current scenario, with each group's drop rule applied the way
+Canvas applies it. Shared by the total and by the group rows' percentages, so the table, the
+groups and the header total can never disagree.
+*/
+function gaScenarioGroupStats() {
+    const stats = new Map(); // gid -> { score, pts }
+    if (!gaScenario) return stats;
+    const rules = new Map();
+    let totalWeightAll = 0;
+    for (const g of gaScenario.groups) {
+        if (g.deleted) continue;
+        rules.set(String(g.gid), g.rule || null);
+        totalWeightAll += isFinite(g.weight) ? g.weight : 0;
+    }
+    // No group rows in the table: every assignment counts in its own bucket, as before.
+    const noGroups = rules.size === 0;
+    const byGroup = new Map();
+    for (const a of gaScenario.assignments) {
+        if (a.deleted || a.score == null) continue;
+        const gid = String(a.gid ?? "");
+        if (!noGroups && !rules.has(gid)) continue;   // group deleted / unassigned
+        const list = byGroup.get(gid);
+        if (list) list.push(a); else byGroup.set(gid, [a]);
+    }
+    for (const [gid, list] of byGroup) {
+        const rule = noGroups ? null : rules.get(gid);
+        let counted;
+        if (rule && rule.n > 0) {
+            // Canvas re-applies the rule to whatever the table holds, so an edited score can
+            // change which row is dropped: re-rank instead of trusting the original set.
+            const rankable = list.filter(a => a.points > 0);
+            const extras = list.filter(a => !(a.points > 0));
+            const sorted = [...rankable].sort((x, y) => (x.score / x.points) - (y.score / y.points));
+            const dropCount = Math.min(rule.n, Math.max(0, sorted.length - 1));
+            counted = (rule.kind === "high"
+                ? sorted.slice(0, sorted.length - dropCount)
+                : sorted.slice(dropCount)).concat(extras);
+        } else {
+            // No rule recovered: the rows Canvas actually left out, as identified from the page.
+            counted = list.filter(a => !a.dropped);
+        }
+        const s = { score: 0, pts: 0 };
+        for (const a of counted) {
+            const pts = a.points > 0 ? a.points : 0;   // a 0-point extra credit adds score only
+            if (pts === 0 && !(a.score > 0)) continue;
+            s.score += a.score;
+            s.pts += pts;
+        }
+        if (s.pts > 0) stats.set(gid, s);
+    }
+    return stats;
+}
+
 function gaComputeImagineTotal() {
     if (!gaScenario) return null;
     const groups = new Map();
@@ -15720,17 +16436,7 @@ function gaComputeImagineTotal() {
         groups.set(String(g.gid), w);
         totalWeightAll += w;
     }
-    const noGroups = groups.size === 0;
-    const stats = new Map(); // gid -> { score, pts }
-    for (const a of gaScenario.assignments) {
-        if (a.deleted || a.score == null || !(a.points > 0)) continue;
-        const gid = String(a.gid ?? "");
-        if (!noGroups && !groups.has(gid)) continue; // group deleted / unassigned
-        const s = stats.get(gid) || { score: 0, pts: 0 };
-        s.score += a.score;
-        s.pts += a.points;
-        stats.set(gid, s);
-    }
+    const stats = gaScenarioGroupStats();
     if (!stats.size) return null;
     if (totalWeightAll > 0) {
         let weighted = 0, used = 0;
@@ -15859,6 +16565,16 @@ function gaIfBuildAssignmentControls(tr, a) {
     ctl.style.cssText = "display:flex;align-items:center;gap:6px;margin-top:4px;flex-wrap:wrap;";
     ctl.innerHTML = gaIfSelectHtml(a.gid);
     (th || tr).appendChild(ctl);
+    if (a.dropped) {
+        // Canvas' group rule leaves this score out, so editing it cannot move the total - say
+        // so, instead of letting the input look broken.
+        const badge = document.createElement("span");
+        badge.className = "canvasrefined-ga-if-dropped";
+        badge.textContent = getMsg("ga_dropped_badge", "not counted");
+        badge.title = getMsg("ga_dropped_hint", "Canvas leaves this score out of its group total (assignment group drop rule), so changing it does not move the grade.");
+        badge.style.cssText = "margin-left:6px;padding:1px 6px;border-radius:999px;font-size:10px;font-weight:700;letter-spacing:.03em;text-transform:uppercase;white-space:nowrap;background:var(--bcbackground-2,rgba(127,127,127,.18));color:var(--bctext-1,#4f4f4f);";
+        ctl.appendChild(badge);
+    }
     const lastTd = tr.cells[tr.cells.length - 1];
     if (lastTd && !lastTd.querySelector("[data-ga-if-adel]")) {
         lastTd.appendChild(gaIfDelButton("data-ga-if-adel", getMsg("ga_remove_assignment", "Remove this assignment from the scenario")));
@@ -15961,15 +16677,9 @@ function gaIfEnsureAddGroupRow(table) {
 function gaIfUpdateGroupPcts() {
     const table = document.querySelector("#grades_summary");
     if (!table || !gaScenario) return;
-    const stats = new Map();
-    for (const a of gaScenario.assignments) {
-        if (a.deleted || a.score == null || !(a.points > 0)) continue;
-        if (!gaScenario.groups.some(g => !g.deleted && String(g.gid) === String(a.gid))) continue;
-        const s = stats.get(String(a.gid)) || { score: 0, pts: 0 };
-        s.score += a.score;
-        s.pts += a.points;
-        stats.set(String(a.gid), s);
-    }
+    // Same maths as the total, so a group row can never show a percentage the total ignores
+    // (a group with a drop rule used to read higher here than Canvas does).
+    const stats = gaScenarioGroupStats();
     for (const tr of table.querySelectorAll("tr[data-ga-if-gid]")) {
         const gradeEl = tr.querySelector("td.assignment_score .tooltip .grade");
         if (!gradeEl) continue;
@@ -15985,7 +16695,7 @@ function gaClearImagineUI(table) {
     if (!table) return;
     delete table.dataset.gaIfUi;
     delete table.dataset.gaIfBuilt;
-    table.querySelectorAll(".canvasrefined-ga-if-edit, .canvasrefined-ga-if-ctl, tr.canvasrefined-ga-if-newrow, tr.canvasrefined-ga-if-addrow").forEach(el => el.remove());
+    table.querySelectorAll(".canvasrefined-ga-if-edit, .canvasrefined-ga-if-ctl, .canvasrefined-ga-if-dropped, tr.canvasrefined-ga-if-newrow, tr.canvasrefined-ga-if-addrow").forEach(el => el.remove());
     table.querySelectorAll("[data-ga-if-hidden]").forEach(el => { el.style.display = ""; delete el.dataset.gaIfHidden; });
     table.querySelectorAll(".grade[data-ga-if-orig]").forEach(el => { el.textContent = el.dataset.gaIfOrig; delete el.dataset.gaIfOrig; });
     table.querySelectorAll("tr[data-ga-if-deleted]").forEach(tr => { tr.style.display = ""; delete tr.dataset.gaIfDeleted; });
@@ -16308,16 +17018,18 @@ function formatCardDue(date) {
 }
 
 function logError(e) {
-    chrome.storage.local.get("errors", storage => {
-        if (storage.errors.length > 20) {
-            storage["errors"] = [];
-        }
-        chrome.storage.local.set({ "errors": storage["errors"].concat(e.stack) });
-
-        console.log(e.stack);
-        console.log(storage["errors"].concat(e.stack));
-    })
-
+    const text = String((e && e.stack) || e);
+    console.log(text);
+    // Diagnostics only: storage is gone the moment the extension is reloaded, and a chrome.*
+    // call then throws synchronously. Reporting an error must never be what breaks the page.
+    try {
+        chrome.storage.local.get("errors", storage => {
+            const prior = Array.isArray(storage && storage.errors) ? storage.errors : [];
+            const next = prior.concat(text).slice(-20);
+            try { chrome.storage.local.set({ "errors": next }); } catch (err) {}
+            console.log(next);
+        });
+    } catch (err) {}
 }
 
 const CSRFtoken = function () {

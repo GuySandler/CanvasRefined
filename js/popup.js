@@ -1,4 +1,4 @@
-const syncedSwitches = ['remind', 'tab_icons', 'dark_mode', 'remlogo', 'full_width', 'auto_dark', 'assignments_due', 'gpa_calc', 'gradient_cards', 'disable_color_overlay', 'dashboard_grades', 'dashboard_notes', 'focus_timer', 'breathing', 'daily_quotes', 'quick_links', 'heatmap', 'better_todo', 'todo_celebrations_enabled', 'better_sidebar', 'condensed_cards', 'hide_new_canvas', 'hide_sequence_footer', 'center_cards', 'quiz_safe_mode', 'global_search', 'notes_suppressor', 'open_in_new_tabs', 'grade_analytics', 'hide_personal_details', 'hide_sidebar', 'cr_anim_entrance', 'cr_anim_card_hover', 'cr_anim_list_hover', 'cr_anim_control_lift', 'cr_anim_rainbow_buttons', 'cr_anim_card_zoom', 'cr_anim_sidebar_icon', 'cr_anim_press', 'cr_anim_heatmap_in', 'cr_anim_popup_in', 'cr_anim_stagger', 'canvas_mail'];
+const syncedSwitches = ['remind', 'tab_icons', 'dark_mode', 'remlogo', 'full_width', 'auto_dark', 'assignments_due', 'gpa_calc', 'gradient_cards', 'disable_color_overlay', 'dashboard_grades', 'dashboard_notes', 'focus_timer', 'breathing', 'daily_quotes', 'quick_links', 'heatmap', 'better_todo', 'todo_celebrations_enabled', 'better_sidebar', 'condensed_cards', 'hide_new_canvas', 'hide_sequence_footer', 'center_cards', 'quiz_safe_mode', 'global_search', 'notes_suppressor', 'open_in_new_tabs', 'grade_analytics', 'hide_personal_details', 'hide_sidebar', 'cr_anim_entrance', 'cr_anim_card_hover', 'cr_anim_list_hover', 'cr_anim_control_lift', 'cr_anim_rainbow_buttons', 'cr_anim_card_zoom', 'cr_anim_sidebar_icon', 'cr_anim_press', 'cr_anim_heatmap_in', 'cr_anim_popup_in', 'cr_anim_stagger', 'canvas_mail', 'gs_mail_people'];
 const syncedSubOptions = [
 	"grade_analytics_zones",
 	"hide_course_images",
@@ -22,6 +22,10 @@ const syncedSubOptions = [
 	"gpa_calc_ap_bonus",
 	"gpa_calc_honors_bonus",
 	"gpa_calc_show_on_hover",
+	"gs_mail_quick_compose",
+	"anon_fake_mail",
+	"anon_mail_count",
+	"anon_mail_courses",
 	"gpa_calc_align",
 	"focus_timer_position",
 	"focus_timer_preset_1",
@@ -295,6 +299,9 @@ const defaultOptions = {
         "dashboard_notes_position": "top",
         "gpa_calc_position": "cards_end",
         "gpa_calc_align": "left",
+        // Global search "@mail": the person half is the experiment, quick compose its option.
+        "gs_mail_people": false,
+        "gs_mail_quick_compose": false,
         "gpa_calc_show_on_hover": false,
         // Extra grade points an AP/IB and an Honors course earn in the weighted GPA
         // (edited in the calculator's advanced "Weighted GPA" section).
@@ -359,6 +366,11 @@ const defaultOptions = {
         "anon_grade_level": "high",
         "anon_grade_seed": 0,
         "anon_fake_todo": false,
+        // Fake inbox for "hide personal details" (Canvas Mail Refined): generated conversation
+        // count and how many fake courses they are spread over.
+        "anon_fake_mail": false,
+        "anon_mail_count": 12,
+        "anon_mail_courses": 4,
         "anon_fake_completed": 2,
         "anon_progress_enabled": false,
         "anon_progress_done": 12,
@@ -877,6 +889,23 @@ function toggleAnonFakeCompletedVisibility(show) {
     if (wrap) wrap.style.display = show ? "flex" : "none";
 }
 
+// Fake-mail counts: 1..30 conversations over 1..8 courses, clamped on entry and in the module.
+function setupAnonMailCountInput(key, initial, max) {
+    const el = document.querySelector("#" + key);
+    if (!el) return;
+    const clamp = (v) => {
+        const n = parseInt(v, 10);
+        if (!Number.isFinite(n)) return max === 30 ? 12 : 4;
+        return Math.max(1, Math.min(max, n));
+    };
+    el.value = clamp(initial);
+    el.addEventListener("change", function () {
+        const v = clamp(this.value);
+        this.value = v;
+        chrome.storage.sync.set({ [key]: v });
+    });
+}
+
 function setupAnonProgressInput(key, initial, isDone) {
     const el = document.querySelector("#" + key);
     if (!el) return;
@@ -1377,6 +1406,19 @@ function displayBackgroundPresets() {
     });
     renderBackgroundPresetSelection();
     syncCustomBackgroundDailyState(document.querySelector("#customBackgroundDaily")?.checked === true || document.querySelector("#customBackgroundNasaDaily")?.checked === true);
+}
+
+// The @mail person-search experiment only makes sense with the mail revamp, whose compose it
+// uses - so the whole block stays out of the way until Canvas Mail Refined is on.
+function toggleMailExperimentVisibility(mailOn) {
+    const block = document.getElementById("gs_mail_experiment");
+    if (block) block.style.display = mailOn ? "" : "none";
+}
+
+// The counts only matter once "fake mail" is checked.
+function toggleFakeMailCounts(fakeOn) {
+    const counts = document.getElementById("anon_fake_mail_counts");
+    if (counts) counts.style.display = fakeOn ? "flex" : "none";
 }
 
 function toggleBetterSidebarSubOptions(betterSidebarOn) {
@@ -2216,6 +2258,7 @@ async function setup() {
 			"auto_detect_disabled",
 			"hide_course_images",
 			"anon_fake_todo",
+			"anon_fake_mail",
 			"anon_progress_enabled",
 			"hover_preview",
             "customBackgroundDaily",
@@ -2228,6 +2271,7 @@ async function setup() {
 			"card_grid_flex",
 			"grade_analytics_zones",
 			"canvas_mail_course_colors",
+			"gs_mail_quick_compose",
 		],
 		tabs: {
 			"advanced-settings": {
@@ -2411,6 +2455,14 @@ async function setup() {
 				setup: (initial) => setupAnonFakeCompleted(initial),
 			},
 			{
+				identifier: "anon_mail_count",
+				setup: (initial) => setupAnonMailCountInput("anon_mail_count", initial, 30),
+			},
+			{
+				identifier: "anon_mail_courses",
+				setup: (initial) => setupAnonMailCountInput("anon_mail_courses", initial, 8),
+			},
+			{
 				identifier: "anon_progress_done",
 				setup: (initial) => setupAnonProgressInput("anon_progress_done", initial, true),
 			},
@@ -2519,6 +2571,9 @@ async function setup() {
                 if (option === "better_sidebar") {
                     toggleBetterSidebarSubOptions(status);
                 }
+                if (option === "canvas_mail") {
+                    toggleMailExperimentVisibility(status);
+                }
                 if (option === "better_todo") {
                     toggleCelebrationsVisibility(status);
                 }
@@ -2541,6 +2596,8 @@ async function setup() {
             });
         });
         toggleBetterSidebarSubOptions(sync["better_sidebar"] === true);
+        toggleMailExperimentVisibility(sync["canvas_mail"] === true);
+        toggleFakeMailCounts(sync["anon_fake_mail"] === true);
         toggleCelebrationsVisibility(sync["better_todo"] === true);
         chrome.storage.sync.get("todo_celebrations_enabled", v => {
             toggleCelebrationOptionsVisibility(v["todo_celebrations_enabled"] !== false);
@@ -2571,6 +2628,9 @@ async function setup() {
                 }
                 if (option === "anon_fake_todo") {
                     toggleAnonFakeCompletedVisibility(status);
+                }
+                if (option === "anon_fake_mail") {
+                    toggleFakeMailCounts(status);
                 }
                 syncCustomBackgroundDailyState(document.querySelector("#customBackgroundDaily")?.checked === true || document.querySelector("#customBackgroundNasaDaily")?.checked === true);
                 toggleOpacityOptions();

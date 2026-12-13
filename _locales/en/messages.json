@@ -2390,7 +2390,6 @@
     "gpa_autodetect_updated": {
         "message": "{{COUNT}} updated"
     },
-
     "gpa_ignore_note": {
         "message": "Leave a row's GPA points empty for grades that should show a letter but stay out of the maths (NR, P, W, CR)."
     },
@@ -2771,5 +2770,71 @@
     },
     "mail_loading_more": {
         "message": "Loading more…"
+    },
+    "search_type_person": {
+        "message": "Person"
+    },
+    "search_type_inbox": {
+        "message": "Inbox"
+    },
+    "gs_mail_people": {
+        "message": "Message people from search (@mail)"
+    },
+    "gs_mail_people_desc": {
+        "message": "Type @mail followed by a name in global search (Ctrl/Cmd+K) to find someone and start a message to them."
+    },
+    "gs_mail_quick_compose": {
+        "message": "Quick compose (open over the page you are on)"
+    },
+    "gs_mail_people_off": {
+        "message": "Searching people with @mail is an experiment. Turn it on in the popup's Experiments tab, or type @mail on its own to open your inbox."
+    },
+    "gs_mail_needs_mail_hint": {
+        "message": "Messaging someone with @mail needs Canvas Mail Refined. Turn it on in the popup's Experiments tab."
+    },
+    "gs_mail_keep_typing": {
+        "message": "Keep typing a name after @mail to search people."
+    },
+    "gs_mail_searching": {
+        "message": "Searching for people…"
+    },
+    "gs_mail_no_people": {
+        "message": "Nobody you can message matches \"{{QUERY}}\"."
+    },
+    "gs_mail_inbox": {
+        "message": "Inbox"
+    },
+    "gs_mail_inbox_hint": {
+        "message": "Type a name after @mail to message someone"
+    },
+    "gs_mail_inbox_hint_plain": {
+        "message": "Open your Canvas inbox"
+    },
+    "search_hint_mail": {
+        "message": "@mail to open your inbox"
+    },
+    "search_hint_mail_people": {
+        "message": "@mail to open your inbox or @mail name to send an email"
+    },
+    "experiments_feedback": {
+        "message": "Did you like these? Have feedback? Found any bugs? Join the Discord or create a GitHub issue!"
+    },
+    "fake_mail": {
+        "message": "Replace inbox with fake mail"
+    },
+    "fake_mail_count": {
+        "message": "Emails:"
+    },
+    "fake_mail_courses": {
+        "message": "Courses:"
+    },
+    "mail_fake_no_reply": {
+        "message": "This is fake mail - replies are turned off."
+    },
+    "mail_sent_direct": {
+        "message": "Message sent as a direct message - Canvas did not allow it in that course."
+    },
+    "mail_course_pending": {
+        "message": "Course"
     }
 }

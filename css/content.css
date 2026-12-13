@@ -419,6 +419,8 @@ button.better-todo-subtask-addbtn svg {width:14px;height:14px;display:block;fill
 .canvasrefined-gs-type-course { background: #dff3f3; color: #0b6e6e; border-color: #b3dede; }
 .canvasrefined-gs-type-grades { background: #e8eefc; color: #1d4ed8; border-color: #c3d2f5; }
 .canvasrefined-gs-type-home { background: #e7f6ec; color: #1b7a3d; border-color: #c2e6cd; }
+.canvasrefined-gs-type-person { background: #e9e6fb; color: #4b32a8; border-color: #cfc7f2; }
+.canvasrefined-gs-type-inbox { background: #e6f0fb; color: #1a4f8a; border-color: #c3d9f1; }
 .canvasrefined-gs-status {
     display: flex; align-items: center; gap: 10px; padding: 6px 14px;
     border-top: 1px solid var(--bcborders, #e2e6e8);
@@ -981,6 +983,16 @@ html.cr-mail-open #content {visibility: hidden !important; opacity: 0 !important
    corrected count for it, so it agrees with the rows on screen. */
 html.cr-mail-open #global_nav_conversations_link .menu-item__badge,
 html.cr-mail-open #global_nav_conversations_link .ic-app-header__menu-list-item__badge {display: none !important;}
+/* Quick compose: the same compose dialog floated over whatever page the user is on. Only the
+   dialog is shown - the shell (rail / list / reader) is hidden and never populated. */
+html.cr-mail-quick-open,
+html.cr-mail-quick-open body {overflow: hidden !important;}
+/* Canvas scrolls its own columns rather than <body>, so lock those too - otherwise the page
+   keeps moving behind the floating compose. */
+html.cr-mail-quick-open #content,
+html.cr-mail-quick-open #not_right_side,
+html.cr-mail-quick-open .ic-Layout-contentWrapper,
+html.cr-mail-quick-open #main {overflow: hidden !important;}
 /* The storage flag is read before Canvas' inbox paints; hide the native
    content area for that gap so the revamp does not flash the old UI. */
 html.cr-mail-pending #content {visibility: hidden !important; opacity: 0 !important;}
@@ -1013,6 +1025,21 @@ html.cr-mail-pending #content {visibility: hidden !important; opacity: 0 !import
     line-height: 1.4;
     text-align: left;
     overflow: hidden;
+}
+
+/* Quick compose floats over the page, so the overlay is the dim: a slightly darker alpha over
+   whatever the user is looking at, with the dialog painted on top of it. This has to come
+   AFTER `#canvasrefined-mail-root.cr-mail` above - same specificity, and the base rule's
+   opaque background used to win on source order, which is why the floating compose sat on a
+   solid surface instead of dimming the page. The compose's own backdrop is neutralised so the
+   dim is not applied twice. */
+#canvasrefined-mail-root.cr-mail-quick {background: rgba(8, 10, 14, .35);}
+#canvasrefined-mail-root.cr-mail-quick .cr-mail-shell {display: none;}
+#canvasrefined-mail-root.cr-mail-quick .cr-mail-modal-backdrop {
+    background: transparent;
+    /* The dim is all we want here - no page-wide blur behind a floating compose. */
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
 }
 #canvasrefined-mail-root.cr-mail *,
 #canvasrefined-mail-root.cr-mail *::before,
@@ -1094,11 +1121,16 @@ html.cr-mail-pending #content {visibility: hidden !important; opacity: 0 !import
 .cr-mail .cr-mail-btn svg {display: block;}
 .cr-mail .cr-mail-btn:active {transform: translateY(1px);}
 .cr-mail .cr-mail-btn-primary {
-    background: var(--cr-mail-accent);
-    border-color: transparent;
-    color: var(--cr-mail-on-accent, #fff);
+    /* The send button wears the theme's "Background Other" surface (background-2) - fill and
+       edge - rather than the link colour, with the theme's text colour on top so it stays
+       readable in both light and dark palettes. */
+    background: var(--bcbackground-2, var(--cr-mail-accent));
+    border-color: var(--bcbackground-2, var(--cr-mail-border));
+    color: var(--bctext-0, #fff);
 }
-.cr-mail .cr-mail-btn-primary:hover {background: color-mix(in srgb, var(--cr-mail-accent) 85%, #000);}
+.cr-mail .cr-mail-btn-primary:hover {
+    background: color-mix(in srgb, var(--bcbackground-2, var(--cr-mail-accent)) 88%, var(--bctext-0, #000));
+}
 .cr-mail .cr-mail-btn[disabled] {opacity: .55; pointer-events: none;}
 
 /* Three-pane shell ---------------------------------------------------- */
@@ -2306,7 +2338,7 @@ html.cr-anim-card-zoom .cr-mail-row:hover {transform: scale(1.008);}
    client's button hierarchy at higher specificity instead of losing it to the
    dark theme's global rule. Harmless when dark mode is off. */
 .cr-mail .cr-mail-btn {color: var(--cr-mail-text) !important;}
-.cr-mail .cr-mail-btn-primary {color: var(--cr-mail-on-accent, #fff) !important;}
+.cr-mail .cr-mail-btn-primary {color: var(--bctext-0, #fff) !important;}
 .cr-mail .cr-mail-btn-danger {color: #fff !important;}
 .cr-mail .cr-mail-compose-btn {color: var(--cr-mail-on-accent, #fff) !important;}
 .cr-mail .cr-mail-icon-btn {color: var(--cr-mail-text-2) !important;}

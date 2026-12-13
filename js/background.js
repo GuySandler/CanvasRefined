@@ -160,6 +160,13 @@ chrome.runtime.onInstalled.addListener(function () {
             "gpa_calc_honors_bonus": 0.5,
             "gpa_advanced": false,
             "gpa_calc_show_on_hover": false,
+            // Global search "@mail": person search (experiment) and its quick-compose option.
+            "gs_mail_people": false,
+            "gs_mail_quick_compose": false,
+            // Fake inbox for "hide personal details" (Canvas Mail Refined).
+            "anon_fake_mail": false,
+            "anon_mail_count": 12,
+            "anon_mail_courses": 4,
             // Latch for the one-time AP/IB + Honors detection pass over course names.
             "gpa_weights_detected": false,
             "custom_styles": "",

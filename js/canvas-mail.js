@@ -247,7 +247,12 @@ top-level names would collide with content.js' globals.
             },
             body: body.toString(),
         });
-        if (!response.ok) throw new Error(await errorMessage(response));
+        if (!response.ok) {
+            // Keep the status: callers need to tell "Canvas refused this" from "the network broke".
+            const failure = new Error(await errorMessage(response));
+            failure.status = response.status;
+            throw failure;
+        }
         if (response.status === 204) return null;
         try { return await response.json(); } catch (_) { return null; }
     }
@@ -270,7 +275,7 @@ top-level names would collide with content.js' globals.
     const PREVIEW_MAX_CHARS = 280;
     const PARTICIPANT_KEYS = ["id", "name", "short_name", "full_name", "pronouns", "avatar_url"];
     const CONVERSATION_KEYS = [
-        "id", "subject", "last_message", "last_message_at", "start_at", "created_at",
+        "id", "subject", "last_message", "last_message_at", "last_authored_message_at", "start_at", "created_at",
         "workflow_state", "serverWorkflowState", "starred", "private", "message_count",
         "context_name", "context_code", "avatar_url",
     ];
@@ -300,6 +305,150 @@ top-level names would collide with content.js' globals.
         if (Array.isArray(conv.properties)) out.properties = conv.properties;
         // Messages belong to a single open conversation, never to a list row.
         return out;
+    }
+
+    /*
+    Fake mail for "hide personal details".
+
+    The mail revamp reads the real inbox, so with that privacy tool on and "fake mail" checked
+    the list and every conversation are generated from premade pools instead: nothing real is
+    fetched, cached or shown. Counts are capped (30 messages, 8 courses) so the fake inbox stays
+    plausible. The seed is the same "fake grade level" seed the rest of the disguise uses, so
+    rerolling reshuffles mail along with names and grades.
+    */
+    const FAKE_MAIL_MAX_MESSAGES = 30;
+    const FAKE_MAIL_MAX_COURSES = 8;
+    const FAKE_MAIL_SUBJECTS = [
+        "Chapter 7 homework", "Lab safety form", "Test reminder", "Missing assignment",
+        "Group project groups", "Extra credit opportunity", "Field trip permission slip",
+        "Study guide posted", "Office hours this week", "Peer review partners",
+        "Late work policy", "Quiz corrections", "Reading for next class", "Project proposal feedback",
+        "Unit 4 review session", "Presentation order", "Calculator policy", "Portfolio check-in",
+        "Essay draft comments", "Semester grade check", "Make-up work", "Science fair sign-ups",
+        "Vocabulary list", "Practice test attached", "Sub plans for Friday", "Welcome to the course",
+    ];
+    const FAKE_MAIL_BODIES = [
+        "Hi! Just a reminder that this is due Friday. Let me know if you have any questions.",
+        "Thanks for turning this in early. I left a couple of comments in the rubric.",
+        "I posted the study guide in the course files. We will go over it in class on Thursday.",
+        "You still have one missing assignment from last week. Please submit it by Monday.",
+        "Great work on the last unit! Keep an eye on the calendar for the next check-in.",
+        "The lab is on Tuesday, so remember closed-toe shoes and your safety contract.",
+        "I moved the deadline to Wednesday because of the assembly. No other changes.",
+        "If you want to raise your score, corrections are due before the end of the week.",
+        "Here is the group list for the project. Reach out to your partners today.",
+        "Parent conferences are next week - sign up through the school portal if you can.",
+    ];
+    const FAKE_MAIL_PEOPLE = [
+        { name: "Ms. Alvarez", pronouns: "she/her" },
+        { name: "Mr. Bennett", pronouns: "he/him" },
+        { name: "Ms. Cho", pronouns: "she/her" },
+        { name: "Mr. Duarte", pronouns: "he/him" },
+        { name: "Ms. Ferraro", pronouns: "she/her" },
+        { name: "Mr. Gupta", pronouns: "he/him" },
+        { name: "Ms. Hollis", pronouns: "she/her" },
+        { name: "Mr. Ibarra", pronouns: "he/him" },
+    ];
+    const FAKE_MAIL_COURSES = [
+        "Algebra II", "AP Biology", "Art History", "Chemistry",
+        "Creative Writing", "European History", "Physics", "Statistics",
+    ];
+
+    const fakeMail = { on: false, count: 12, courses: 4, seed: 0 };
+
+    function clampFakeMail(value, min, max, fallback) {
+        const n = parseInt(value, 10);
+        if (!Number.isFinite(n)) return fallback;
+        return Math.max(min, Math.min(max, n));
+    }
+
+    // Called with a storage snapshot, and again from the storage listener.
+    function readFakeMailSettings(sync) {
+        fakeMail.on = !!(sync && sync.hide_personal_details === true && sync.anon_fake_mail === true);
+        fakeMail.count = clampFakeMail(sync && sync.anon_mail_count, 1, FAKE_MAIL_MAX_MESSAGES, 12);
+        fakeMail.courses = clampFakeMail(sync && sync.anon_mail_courses, 1, FAKE_MAIL_MAX_COURSES, 4);
+        fakeMail.seed = Number(sync && sync.anon_grade_seed) || 0;
+    }
+
+    function fakeMailOn() {
+        return fakeMail.on === true;
+    }
+
+    function fakeMailHash(text) {
+        let h = 2166136261;
+        const str = String(text);
+        for (let i = 0; i < str.length; i++) {
+            h ^= str.charCodeAt(i);
+            h = Math.imul(h, 16777619);
+        }
+        return h >>> 0;
+    }
+
+    // Deterministic pick per (kind, index) so rerolling with a new seed reshuffles everything.
+    function fakeMailPick(list, kind, index) {
+        return list[fakeMailHash(kind + ":" + index + ":" + fakeMail.seed) % list.length];
+    }
+
+    function fakeMailPerson(index) {
+        const person = FAKE_MAIL_PEOPLE[fakeMailHash("person:" + index + ":" + fakeMail.seed) % FAKE_MAIL_PEOPLE.length];
+        return { id: 900000 + index, name: person.name, short_name: person.name.split(" ").pop(), pronouns: person.pronouns, avatar_url: "" };
+    }
+
+    // One conversation row per index, newest first.
+    function buildFakeConversation(index) {
+        const courseCount = Math.max(1, Math.min(FAKE_MAIL_MAX_COURSES, fakeMail.courses));
+        const course = FAKE_MAIL_COURSES[index % courseCount];
+        const sender = fakeMailPerson(index);
+        const subject = fakeMailPick(FAKE_MAIL_SUBJECTS, "subject", index);
+        const body = fakeMailPick(FAKE_MAIL_BODIES, "body", index);
+        const minutesAgo = 40 + index * 137;
+        const at = new Date(Date.now() - minutesAgo * 60000).toISOString();
+        return {
+            id: 900000 + index,
+            subject,
+            last_message: body,
+            last_message_at: at,
+            created_at: at,
+            workflow_state: index % 3 === 1 ? "unread" : "read",
+            message_count: 1 + (fakeMailHash("count:" + index + ":" + fakeMail.seed) % 3),
+            context_name: course,
+            context_code: "course_fake_" + (index % courseCount),
+            // Only the other party: the list shows participants other than you, and a fake
+            // "you" row would surface in the subject line of every column.
+            participants: [sender],
+            starred: false,
+            private: true,
+        };
+    }
+
+    function buildFakeList() {
+        const count = Math.max(1, Math.min(FAKE_MAIL_MAX_MESSAGES, fakeMail.count));
+        const rows = [];
+        for (let i = 0; i < count; i++) rows.push(buildFakeConversation(i));
+        return sortNewestFirst(rows);
+    }
+
+    // Detail for one fake row: a couple of messages between the same people.
+    function buildFakeDetail(conv) {
+        if (!conv) return null;
+        const sender = (conv.participants || [])[0] || fakeMailPerson(0);
+        const messages = [];
+        const total = Math.max(1, Math.min(3, Number(conv.message_count) || 1));
+        for (let i = 0; i < total; i++) {
+            const body = i === total - 1
+                ? fakeMailPick(FAKE_MAIL_BODIES, "body", Number(String(conv.id).slice(-3)) + 0)
+                : fakeMailPick(FAKE_MAIL_BODIES, "body", i + 7);
+            messages.push({
+                id: Number(conv.id) * 10 + i,
+                author_id: sender.id,
+                author: { id: sender.id, name: sender.name, pronouns: sender.pronouns },
+                body,
+                created_at: new Date(new Date(conv.last_message_at).getTime() - (total - 1 - i) * 3600000).toISOString(),
+                generated: false,
+                attachments: [],
+            });
+        }
+        return { ...conv, participants: conv.participants, messages };
     }
 
     async function fetchConversationPage(url) {
@@ -474,7 +623,10 @@ top-level names would collide with content.js' globals.
 
     function convTimestamp(conv) {
         if (!conv) return 0;
-        const raw = conv.last_message_at || conv.start_at || conv.created_at || null;
+        // Canvas reports last_message_at as null until somebody replies, so a message you just
+        // sent has no date here - it used to sort to the very bottom of Sent (and past the
+        // initial render limit, which is why it looked like it had never been sent).
+        const raw = conv.last_message_at || conv.last_authored_message_at || conv.start_at || conv.created_at || null;
         const time = raw ? new Date(raw).getTime() : 0;
         return Number.isFinite(time) ? time : 0;
     }
@@ -1006,6 +1158,8 @@ top-level names would collide with content.js' globals.
 
     function mount() {
         if (mounted || !enabled || !isConversationsPath() || !document.body || !looksLikeCanvasPage()) return;
+        // A quick compose left open on this page would keep the root id the inbox needs.
+        if (quickRoot) closeQuickCompose();
         if (!root || !document.body.contains(root)) {
             root = buildShell();
             document.body.appendChild(root);
@@ -1041,6 +1195,7 @@ top-level names would collide with content.js' globals.
         if (state.activeContextsOnly) loadActiveContexts();
         loadCourseDirectory();
         loadCourseColors();
+        consumePendingRecipient();
         // content.js applies the saved dark preset and wallpaper from async
         // storage reads; re-measure once those land.
         [120, 600, 1800, 3200].forEach((ms) => setTimeout(() => {
@@ -1229,6 +1384,22 @@ top-level names would collide with content.js' globals.
         host.innerHTML = `<div class="cr-mail-toast${tone === "error" ? " is-error" : ""}">${esc(text)}</div>`;
         clearTimeout(toastTimer);
         toastTimer = setTimeout(() => { host.innerHTML = ""; }, tone === "error" ? 6000 : 3200);
+    }
+
+    // Quick compose removes its overlay on success, taking the mail toast with it - so the
+    // confirmation goes straight onto the page.
+    function showPageToast(text, tone) {
+        if (!text) return;
+        try {
+            const el = document.createElement("div");
+            el.className = "cr-mail-toast" + (tone === "error" ? " is-error" : "");
+            el.style.cssText = "position:fixed;left:50%;bottom:26px;transform:translateX(-50%);z-index:2147483100;"
+                + "max-width:min(560px,90vw);padding:11px 16px;border-radius:10px;background:#1f2430;color:#fff;"
+                + "font:600 13px/1.35 system-ui,-apple-system,sans-serif;box-shadow:0 10px 28px rgba(0,0,0,.3);text-align:center;";
+            el.textContent = text;
+            document.body.appendChild(el);
+            setTimeout(() => { try { el.remove(); } catch (_) { /* gone */ } }, tone === "error" ? 6000 : 3200);
+        } catch (_) { /* nothing to show it with */ }
     }
 
     function folderLabel(id) {
@@ -1527,7 +1698,7 @@ top-level names would collide with content.js' globals.
         const name = conversationName(conv);
         const subject = conv.subject || t("mail_no_subject", "(no subject)");
         const preview = conv.last_message || "";
-        const time = listTime(conv.last_message_at || conv.start_at);
+        const time = listTime(conv.last_message_at || conv.last_authored_message_at || conv.start_at);
         const starred = !!conv.starred;
         const attachments = hasAttachments(conv) ? `<span class="cr-mail-row-attach" title="${esc(t("mail_has_attachments", "Has attachments"))}">${icon("paperclip", 13)}</span>` : "";
         const count = Number(conv.message_count) > 1 ? `<span class="cr-mail-row-count">${Number(conv.message_count)}</span>` : "";
@@ -1789,6 +1960,27 @@ top-level names would collide with content.js' globals.
         }
         state.listError = "";
         state.listLoading = true;
+        // Fake mail: never touch the network or the cache - what is on screen must not be real.
+        // Only the inbox gets generated conversations; Sent/Archived/Starred read as empty so a
+        // real message can never surface through another folder.
+        if (fakeMailOn()) {
+            state.list = folder === "inbox" ? buildFakeList() : [];
+            bumpListVersion();
+            state.listComplete = true;
+            state.listNextUrl = null;
+            state.listHasMore = false;
+            state.listRenderLimit = LIST_INITIAL_RENDER;
+            state.listLoaded = true;
+            state.listLoading = false;
+            state.listLoadingMore = false;
+            state.listFetchedAt = Date.now();
+            state.lastRefreshAt = Date.now();
+            refreshUnreadIndex();
+            renderRail();
+            renderList();
+            updateRefreshAge();
+            return;
+        }
         // The unread index belongs to the inbox; other folders reuse the last one
         // so the badge does not fall back to Canvas' (possibly stale) counter.
         if (folder === "inbox") state.unreadIds = null;
@@ -1968,6 +2160,12 @@ top-level names would collide with content.js' globals.
     }
 
     async function loadUnreadCount() {
+        if (fakeMailOn()) {
+            // Keep the badge consistent with the fake inbox instead of showing the real count.
+            state.unreadCount = buildFakeList().filter((conv) => conv.workflow_state === "unread").length;
+            renderRail();
+            return;
+        }
         try {
             const data = await getJson(domain() + "/api/v1/conversations/unread_count");
             const count = data && (data.unread_count !== undefined ? data.unread_count : data);
@@ -2272,6 +2470,15 @@ top-level names would collide with content.js' globals.
         const sameDetail = state.detail && Number(state.detail.id) === convId;
         if (!sameDetail) state.detail = null;
         const gen = ++state.detailGen;
+        if (fakeMailOn()) {
+            const row = optimisticRow || (state.list || []).find((conv) => Number(conv.id) === convId);
+            state.detail = buildFakeDetail(row);
+            state.detailLoading = false;
+            if (state.detail && !state.replyRecipients.length) state.replyRecipients = defaultReplyRecipients(state.detail);
+            renderReader();
+            syncListSelection();
+            return;
+        }
         await ensureSelfId();
         if (gen !== state.detailGen) return;
         if (!sameDetail) {
@@ -2340,6 +2547,8 @@ top-level names would collide with content.js' globals.
     async function loadConversation(id, options) {
         const silent = !!(options && options.silent);
         if (!silent) return openConversationById(id, true);
+        // Fake mail has nothing to refresh and nothing real to ask for.
+        if (fakeMailOn()) return;
         try {
             // Refreshing what is already open must not silently mark it read.
             const params = new URLSearchParams({ auto_mark_as_read: "false" });
@@ -2544,6 +2753,8 @@ top-level names would collide with content.js' globals.
     }
 
     async function putConversation(id, pairs) {
+        // Fake mail has no server-side conversation: star/read/archive stay on screen only.
+        if (fakeMailOn()) return {};
         return postForm("/api/v1/conversations/" + id, pairs, "PUT");
     }
 
@@ -2628,6 +2839,19 @@ top-level names would collide with content.js' globals.
     async function deleteConversation(id) {
         state.confirmDelete = null;
         const row = rowFor(id);
+        if (fakeMailOn()) {
+            // Drop the fake row locally; nothing real to delete.
+            state.list = (state.list || []).filter((conv) => Number(conv.id) !== Number(id));
+            if (Number(state.openId) === Number(id)) {
+                state.openId = null;
+                state.detail = null;
+            }
+            bumpListVersion();
+            renderList();
+            renderReader();
+            renderRail();
+            return;
+        }
         try {
             const response = await pageFetch(domain() + "/api/v1/conversations/" + id, {
                 method: "DELETE",
@@ -2674,6 +2898,11 @@ top-level names would collide with content.js' globals.
     async function sendReply(id, text) {
         const body = String(text || "").trim();
         if (!body || state.replySending) return;
+        if (fakeMailOn()) {
+            // The conversation is generated, so there is nothing to reply to.
+            showToast(t("mail_fake_no_reply", "This is fake mail - replies are turned off."), "error");
+            return;
+        }
         if (!state.replyRecipients.length) {
             showToast(t("mail_need_recipient", "Add at least one recipient."), "error");
             return;
@@ -2736,6 +2965,163 @@ top-level names would collide with content.js' globals.
         loadCourseColors();
     }
 
+    /*
+    A recipient handed over by the global search's "@mail name" shortcut. The search stores it
+    and navigates here, so the compose opens with that person already in the To field - which is
+    the whole point of the shortcut. Anything older than a minute is a stale leftover.
+    */
+    // Slight dim behind the floating compose (the inbox has its own backdrop).
+    const QUICK_COMPOSE_DIM = "rgba(8, 10, 14, .35)";
+    const PENDING_RECIPIENT_KEY = "cr_mail_pending_recipient";
+
+    /*
+    The course a message is filed under. Canvas treats a message with no context as a direct
+    message; when the person shares a course with the user we send it as that course's message
+    instead (the compose's own "Course or group" select still shows and can change it).
+
+    The compose drops a context it cannot find in its option list, and that list is filled from
+    an async fetch - so wait for it, then apply the course exactly once. A course the user turns
+    out not to be in falls back to a direct message instead of fighting the select.
+    */
+    function applyComposeContextWhenReady(contextCode, tries, session) {
+        const attempt = tries || 0;
+        // Only ever touch the compose this was started for: a retry must not land on a newer one.
+        if (!contextCode || !state.compose || (session && state.compose !== session)) return;
+        // Until the course list arrives, "not in the list" only means "not yet".
+        const listLoaded = state.activeCourseList.length > 0 || state.activeGroupList.length > 0;
+        if (!listLoaded) {
+            if (attempt < 20) setTimeout(() => applyComposeContextWhenReady(contextCode, attempt + 1, session), 150);
+            return;
+        }
+        // Applied exactly once: a course the user is not actually in falls back to a direct
+        // message instead of fighting the compose's own option list.
+        const known = state.activeCourseList.some((course) => String(course.id) === String(contextCode))
+            || state.activeGroupList.some((group) => String(group.id) === String(contextCode));
+        state.compose.contextCode = known ? contextCode : "";
+        // In place: a full re-render here dropped whatever the user had already typed.
+        updateComposeContextOptions();
+        refreshComposeToPlaceholder();
+    }
+
+    // Open the compose with this person already in the To field. Returns false when there is
+    // nothing to compose into (no inbox and no quick compose host, or a draft is already open).
+    function composeToPerson(person, contextCode) {
+        if (!person || person.id === undefined || person.id === null) return false;
+        if (state.compose) return false;
+        if (!mounted && !quickRoot) return false;
+        openCompose();
+        if (!state.compose) return false;
+        state.compose.recipients.push({
+            id: person.id,
+            name: person.name || String(person.id),
+            avatar_url: person.avatar_url || "",
+            pronouns: person.pronouns || "",
+        });
+        state.compose.prefilledRecipients = state.compose.recipients.length;
+        if (contextCode) state.compose.contextCode = contextCode;
+        renderCompose();
+        focusComposeInput();
+        if (contextCode) applyComposeContextWhenReady(contextCode, 0, state.compose);
+        return true;
+    }
+
+    /*
+    Quick compose: the same compose dialog over whatever page the user is on, without taking
+    over the inbox. A bare shell is mounted (rail/list/reader hidden by `.cr-mail-quick`) and
+    torn down as soon as the dialog closes.
+    */
+    function openQuickCompose(person, contextCode) {
+        if (mounted) return composeToPerson(person, contextCode);
+        if (!looksLikeCanvasPage() || !document.body) return false;
+        if (quickRoot) closeQuickCompose();
+        quickRoot = buildShell();
+        quickRoot.classList.add("cr-mail-quick");
+        // Inline as well as in the stylesheet: the dim must show even if the rule is missing
+        // from a stale injected sheet or loses the cascade to something else.
+        quickRoot.style.background = QUICK_COMPOSE_DIM;
+        document.body.appendChild(quickRoot);
+        root = quickRoot;
+        document.documentElement.classList.add("cr-mail-quick-open");
+        document.addEventListener("keydown", onQuickComposeKeydown, true);
+        bindQuickComposeScrollLock();
+        if (!composeToPerson(person, contextCode)) {
+            closeQuickCompose();
+            return false;
+        }
+        return true;
+    }
+
+    function closeQuickCompose() {
+        if (!quickRoot) return;
+        document.removeEventListener("keydown", onQuickComposeKeydown, true);
+        unbindQuickComposeScrollLock();
+        try { quickRoot.remove(); } catch (_) { /* already gone */ }
+        if (root === quickRoot) root = null;
+        quickRoot = null;
+        document.documentElement.classList.remove("cr-mail-quick-open");
+        if (!mounted && document.documentElement.classList.contains(HTML_CLASS)) {
+            document.documentElement.classList.remove(HTML_CLASS);
+        }
+    }
+
+    let quickRoot = null;
+
+    /*
+    Quick compose floats over the page the user is on. Canvas scrolls its own containers
+    (#content / .ic-Layout-contentWrapper), not <body>, so the CSS overflow lock alone let the
+    page drift behind the dialog - and a fixed overlay over a transformed page would drift with
+    it. Block page scrolling while the dialog is up; the dialog's own scrollers still work.
+    */
+    function onQuickComposeScroll(event) {
+        if (!quickRoot) return;
+        const target = event.target;
+        if (target && target.closest && target.closest(".cr-mail-modal, .cr-mail-suggest, .cr-mail-recipient-chips, .cr-mail-field")) return;
+        event.preventDefault();
+    }
+
+    function bindQuickComposeScrollLock() {
+        document.addEventListener("wheel", onQuickComposeScroll, { passive: false, capture: true });
+        document.addEventListener("touchmove", onQuickComposeScroll, { passive: false, capture: true });
+    }
+
+    function unbindQuickComposeScrollLock() {
+        document.removeEventListener("wheel", onQuickComposeScroll, { capture: true });
+        document.removeEventListener("touchmove", onQuickComposeScroll, { capture: true });
+    }
+
+    // Escape closes the quick compose (the inbox path binds its own key handler on mount).
+    function onQuickComposeKeydown(event) {
+        if (!quickRoot) return;
+        if (event.key !== "Escape") return;
+        event.preventDefault();
+        event.stopPropagation();
+        try { closeCompose(); } catch (_) { closeQuickCompose(); }
+    }
+
+    async function consumePendingRecipient() {
+        let pending = null;
+        try {
+            const stored = await chrome.storage.local.get(PENDING_RECIPIENT_KEY);
+            pending = stored && stored[PENDING_RECIPIENT_KEY];
+        } catch (_) {
+            return;
+        }
+        if (!pending || pending.id === undefined || pending.id === null) return;
+        try { chrome.storage.local.remove(PENDING_RECIPIENT_KEY); } catch (_) { /* context gone */ }
+        if (Date.now() - (pending.at || 0) > 60000) return;
+        composeToPerson(pending, pending.contextCode || "");
+    }
+
+    // Used by the global search: compose in place, or over the current page ("quick compose").
+    try {
+        window.__crMailComposeTo = (person, contextCode) => {
+            try { return composeToPerson(person, contextCode); } catch (_) { return false; }
+        };
+        window.__crMailQuickCompose = (person, contextCode) => {
+            try { return openQuickCompose(person, contextCode); } catch (_) { return false; }
+        };
+    } catch (_) { /* no window */ }
+
     function openForward(conv) {
         if (!conv) return;
         state.railOpen = false;
@@ -2770,7 +3156,10 @@ top-level names would collide with content.js' globals.
         // A draft with text is too easy to lose with one stray Escape. Forwarded
         // subjects are pre-filled and locked, so they do not count as a draft.
         const isForward = compose.mode === "forward";
-        const hasDraft = compose.body.trim() || compose.attachments.length || compose.recipients.length
+        // Recipients that were filled in for the user (the "@mail name" handoff) are not a
+        // draft: closing an untouched compose closes it, no prompt.
+        const extraRecipients = Math.max(0, compose.recipients.length - (compose.prefilledRecipients || 0));
+        const hasDraft = compose.body.trim() || compose.attachments.length || extraRecipients > 0
             || (!isForward && compose.subject.trim());
         if (!compose.confirmClose && hasDraft) {
             compose.confirmClose = true;
@@ -2781,6 +3170,8 @@ top-level names would collide with content.js' globals.
         recipientGen++;
         clearTimeout(recipientTimer);
         renderCompose();
+        // Quick compose lives only as long as its dialog.
+        closeQuickCompose();
     }
 
     function focusComposeInput() {
@@ -2871,6 +3262,16 @@ top-level names would collide with content.js' globals.
 
     function composeContextOptions(selected) {
         const options = [`<option value="">${esc(t("mail_no_course", "No course / direct message"))}</option>`];
+        // The course was applied before its list arrived: show it selected instead of letting
+        // the select sit on "No course" until the fetch lands (that also made the first
+        // recipient search unscoped). Only while the list is still unknown - a course that is
+        // genuinely not in a loaded list belongs to the caller's "drop it" logic.
+        const listsPending = state.activeContextsLoading || (!state.activeCourseList.length && !state.activeGroupList.length);
+        const knownContext = state.activeCourseList.some((course) => String(course.id) === String(selected))
+            || state.activeGroupList.some((group) => String(group.id) === String(selected));
+        if (selected && !knownContext && listsPending) {
+            options.push(`<option value="${esc(selected)}" selected>${esc(t("mail_course_pending", "Course"))}</option>`);
+        }
         if (state.activeCourseList.length) {
             options.push(`<optgroup label="${esc(t("mail_courses", "Courses"))}">`);
             state.activeCourseList.forEach((course) => {
@@ -2899,8 +3300,14 @@ top-level names would collide with content.js' globals.
         if (!select) return;
         const value = state.compose.contextCode || "";
         select.innerHTML = composeContextOptions(value);
-        const exists = Array.from(select.options).some((option) => option.value === value);
-        if (value && !exists) state.compose.contextCode = "";
+        // "Known" has to be judged against the lists, not the rendered options - the pending
+        // placeholder would otherwise always look like a real option.
+        const exists = state.activeCourseList.some((course) => String(course.id) === value)
+            || state.activeGroupList.some((group) => String(group.id) === value);
+        // Only drop the context once the list is actually known to be complete - dropping it
+        // mid-load was why the compose "lost" its course and searched the wrong scope.
+        const listReady = !state.activeContextsLoading && (state.activeCourseList.length > 0 || state.activeGroupList.length > 0);
+        if (value && !exists && listReady) state.compose.contextCode = "";
         select.value = state.compose.contextCode;
         const dot = root.querySelector("#cr-mail-context-dot");
         if (dot) {
@@ -3071,10 +3478,30 @@ top-level names would collide with content.js' globals.
         }
     }
 
+    // The "To" placeholder promises the search scope; update it without rebuilding the dialog.
+    function refreshComposeToPlaceholder() {
+        if (!root || !state.compose) return;
+        const input = root.querySelector("#cr-mail-to");
+        if (!input) return;
+        const scoped = /^(course|group)_/.test(String(state.compose.contextCode || ""));
+        input.placeholder = scoped
+            ? t("mail_to_placeholder_context", "Search people in this course or group")
+            : state.compose.recipients.length
+                ? t("mail_add_recipient_placeholder", "Add another recipient")
+                : t("mail_to_placeholder", "Name, course, or group");
+    }
+
     function renderCompose() {
         if (!root) return;
         const host = root.querySelector("#cr-mail-modal-host");
         if (!host) return;
+        // Re-rendering replaces the inputs; remember which one the user was in so typing
+        // survives a storage/context update (the course list landing mid-keystroke).
+        const active = document.activeElement;
+        const focusedId = active && root.contains(active) && active.id ? active.id : "";
+        const caret = focusedId && typeof active.selectionStart === "number"
+            ? [active.selectionStart, active.selectionEnd]
+            : null;
         const compose = state.compose;
         if (!compose) {
             host.innerHTML = "";
@@ -3173,6 +3600,15 @@ top-level names would collide with content.js' globals.
             </div>`;
         fitCourseHints(host);
         bindCompose(host);
+        if (focusedId) {
+            const again = host.querySelector("#" + focusedId);
+            if (again) {
+                try {
+                    again.focus({ preventScroll: true });
+                    if (caret) again.setSelectionRange(caret[0], caret[1]);
+                } catch (_) { /* not a text field */ }
+            }
+        }
     }
 
     function bindCompose(host) {
@@ -3478,19 +3914,44 @@ top-level names would collide with content.js' globals.
                 if (hasContextRecipient) pairs.push(["bulk_message", "true"]);
             }
         }
-        if (/^(course|group)_/.test(String(compose.contextCode || ""))) pairs.push(["context_code", compose.contextCode]);
+        const contextCode = /^(course|group)_/.test(String(compose.contextCode || "")) ? compose.contextCode : "";
+        if (contextCode) pairs.push(["context_code", contextCode]);
         compose.attachments.forEach((att) => {
             if (att.status === "done" && att.id) pairs.push(["attachment_ids[]", att.id]);
         });
         try {
-            const result = await postForm("/api/v1/conversations", pairs);
+            let result;
+            let sentAsDirect = false;
+            try {
+                result = await postForm("/api/v1/conversations", pairs);
+            } catch (error) {
+                // Posting *in* a course/group needs permission on it, which students usually do
+                // not have - the compose shows the course, so retry the same message as a direct
+                // message instead of losing it. Only for a server refusal (a broken connection
+                // must not be retried, or the message could go out twice).
+                const refused = error && error.status >= 400 && error.status < 500;
+                if (!contextCode || !refused) throw error;
+                result = await postForm("/api/v1/conversations", pairs.filter(([key]) => key !== "context_code"));
+                sentAsDirect = true;
+            }
             const created = Array.isArray(result) ? result[0] : result;
+            const quick = !!quickRoot;
+            const doneText = sentAsDirect
+                ? t("mail_sent_direct", "Message sent as a direct message - Canvas did not allow it in that course.")
+                : isForward ? t("mail_forwarded", "Message forwarded") : t("mail_sent", "Message sent");
             state.compose = null;
             recipientGen++;
             clearTimeout(recipientTimer);
             renderCompose();
-            showToast(isForward ? t("mail_forwarded", "Message forwarded") : t("mail_sent", "Message sent"));
             loadUnreadCount();
+            if (quick) {
+                // A quick compose has no inbox behind it: nothing to refresh or open, and the
+                // overlay has to leave with the dialog.
+                closeQuickCompose();
+                showPageToast(doneText, sentAsDirect ? "error" : "");
+                return;
+            }
+            showToast(doneText);
             state.folder = "inbox";
             state.search = "";
             state.context = "";
@@ -3544,6 +4005,8 @@ top-level names would collide with content.js' globals.
                 recipientGen++;
                 clearTimeout(recipientTimer);
                 renderCompose();
+                // Quick compose is only the dialog: it has to leave with it.
+                closeQuickCompose();
                 break;
             case "compose-backdrop":
                 if (event.target !== target) return;
@@ -3887,9 +4350,10 @@ top-level names would collide with content.js' globals.
 
     function readFlag() {
         try {
-            chrome.storage.sync.get([STORAGE_KEY, "canvas_mail_active_contexts", "canvas_mail_course_colors", "cr_anim_entrance", "cr_anim_stagger"], (sync) => {
+            chrome.storage.sync.get([STORAGE_KEY, "canvas_mail_active_contexts", "canvas_mail_course_colors", "cr_anim_entrance", "cr_anim_stagger", "hide_personal_details", "anon_fake_mail", "anon_mail_count", "anon_mail_courses", "anon_grade_seed"], (sync) => {
                 if (chrome.runtime.lastError) return;
                 enabled = !!(sync && sync[STORAGE_KEY] === true);
+                readFakeMailSettings(sync);
                 state.activeContextsOnly = !sync || sync.canvas_mail_active_contexts !== false;
                 state.showCourseColors = !sync || sync.canvas_mail_course_colors !== false;
                 state.animEntrance = !!sync && sync.cr_anim_entrance === true;
@@ -3929,6 +4393,20 @@ top-level names would collide with content.js' globals.
 
     chrome.storage.onChanged.addListener((changes, area) => {
         if (area !== "sync") return;
+        // "Hide personal details" / fake-mail settings: refresh what is on screen so the inbox
+        // flips between real and generated mail immediately.
+        if (["hide_personal_details", "anon_fake_mail", "anon_mail_count", "anon_mail_courses", "anon_grade_seed"].some((key) => key in changes)) {
+            try {
+                chrome.storage.sync.get(["hide_personal_details", "anon_fake_mail", "anon_mail_count", "anon_mail_courses", "anon_grade_seed"], (sync) => {
+                    if (chrome.runtime.lastError) return;
+                    readFakeMailSettings(sync);
+                    if (!mounted) return;
+                    loadUnreadCount();
+                    loadFolder(state.folder, { silent: false, keepFilters: true });
+                    if (state.openId) openConversationById(state.openId, true);
+                });
+            } catch (_) { /* extension context gone */ }
+        }
         if (changes.canvas_mail_active_contexts) {
             state.activeContextsOnly = changes.canvas_mail_active_contexts.newValue !== false;
             if (mounted) {
