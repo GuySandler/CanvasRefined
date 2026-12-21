@@ -379,6 +379,10 @@ const defaultOptions = {
         "card_transparency": false,
         "card_opacity": 80,
         "card_blur": 8,
+        // Canvas Mail Refined glass knobs: 100% / 0px is the "off" position, so nothing
+        // changes for anyone who never opens the slider.
+        "mail_opacity": 100,
+        "mail_blur": 2,
         "todo_hr24": false,
         "todo_sections_persist": false,
         "todo_hide_filter_notice": false,
@@ -1467,6 +1471,17 @@ function toggleOpacityOptions() {
     const el = document.getElementById("opacity-options");
     if (el) el.style.display = customBackgroundActive() ? "" : "none";
     toggleCardTransparencyOptions();
+    toggleMailTransparencyOptions();
+}
+
+// The inbox controls sit on this page but belong to a different feature, so they need both
+// switches on: the new inbox (which creates the surface) and a custom background (which
+// there would otherwise be nothing to see through).
+function toggleMailTransparencyOptions() {
+    const row = document.getElementById("mail-transparency-options");
+    if (!row) return;
+    const mailOn = document.querySelector("#canvas_mail #on")?.checked === true;
+    row.style.display = (mailOn && customBackgroundActive()) ? "" : "none";
 }
 
 function toggleCardTransparencyOptions() {
@@ -2369,6 +2384,17 @@ async function setup() {
                 identifier: "card_blur",
                 setup: (initial) => setupRangeSlider("card_blur", "cardBlurSlider", "cardBlurValue", "cardBlurReset", 8, 30, "px", initial),
             },
+            // Canvas Mail Refined is a full-screen surface, so it needs its own glass knobs
+            // (shown only with the new inbox and a custom background, see
+            // toggleMailTransparencyOptions).
+            {
+                identifier: "mail_opacity",
+                setup: (initial) => setupRangeSlider("mail_opacity", "mailOpacitySlider", "mailOpacityValue", "mailOpacityReset", 100, 100, "%", initial),
+            },
+            {
+                identifier: "mail_blur",
+                setup: (initial) => setupRangeSlider("mail_blur", "mailBlurSlider", "mailBlurValue", "mailBlurReset", 2, 30, "px", initial),
+            },
 			{
 				identifier: "card_method_dashboard",
 				setup: (initial) => setupDashboardMethod(initial),
@@ -2592,6 +2618,7 @@ async function setup() {
                 }
                 if (option === "canvas_mail") {
                     toggleMailExperimentVisibility(status);
+                    toggleMailTransparencyOptions();
                 }
                 if (option === "better_todo") {
                     toggleCelebrationsVisibility(status);

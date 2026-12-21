@@ -107,6 +107,12 @@
     "card_blur": {
         "message": "Desenfoque de la tarjeta"
     },
+    "mail_opacity": {
+        "message": "Opacidad de la bandeja de entrada"
+    },
+    "mail_blur": {
+        "message": "Desenfoque de la bandeja de entrada"
+    },
     "card_colors": {
         "message": "Colores de la tarjeta"
     },

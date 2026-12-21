@@ -107,6 +107,12 @@
     "card_blur": {
         "message": "Flou des cartes"
     },
+    "mail_opacity": {
+        "message": "Opacité de la boîte de réception"
+    },
+    "mail_blur": {
+        "message": "Flou de la boîte de réception"
+    },
     "card_colors": {
         "message": "Couleurs des cartes"
     },

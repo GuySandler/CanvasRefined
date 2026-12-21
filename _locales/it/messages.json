@@ -107,6 +107,12 @@
     "card_blur": {
         "message": "Sfocatura delle card"
     },
+    "mail_opacity": {
+        "message": "Opacità della posta in arrivo"
+    },
+    "mail_blur": {
+        "message": "Sfocatura della posta in arrivo"
+    },
     "card_colors": {
         "message": "Colori delle carte"
     },

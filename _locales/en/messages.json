@@ -185,6 +185,12 @@
     "card_blur": {
         "message": "Card blur"
     },
+    "mail_opacity": {
+        "message": "Inbox opacity"
+    },
+    "mail_blur": {
+        "message": "Inbox blur"
+    },
     "card_colors": {
         "message": "Card Colors"
     },

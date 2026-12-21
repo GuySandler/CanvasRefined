@@ -107,6 +107,12 @@
     "card_blur": {
         "message": "Kortets oskärpa"
     },
+    "mail_opacity": {
+        "message": "Inkorgens opacitet"
+    },
+    "mail_blur": {
+        "message": "Inkorgens oskärpa"
+    },
     "card_colors": {
         "message": "Kort färger"
     },

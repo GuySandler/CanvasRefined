@@ -1719,6 +1719,31 @@
                 </div>
                 <input type="range" min="0" max="30" step="1" id="cardBlurSlider">
             </div>
+            <!-- Canvas Mail Refined paints its own full-screen surface, so a custom
+                 background only shows through it when these are dialled down. Shown only
+                 when both the new inbox and a custom background are on (popup.js). -->
+            <div id="mail-transparency-options" style="display:none;">
+                <div class="opacity-slider-row">
+                    <div style="display:flex;justify-content:space-between;gap:10px;align-items:center;margin-top:14px;">
+                        <span class="sub-text" style="font-weight:600;color:#e2e2e2;" data-i18n="mail_opacity">Inbox opacity</span>
+                        <div style="display:flex;align-items:center;gap:6px;">
+                            <button class="opacity-reset-btn" id="mailOpacityReset" type="button" title="Reset to default" data-i18n-title="reset_default"><svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg></button>
+                            <span class="sub-text" id="mailOpacityValue">100%</span>
+                        </div>
+                    </div>
+                    <input type="range" min="0" max="100" step="1" id="mailOpacitySlider">
+                </div>
+                <div class="opacity-slider-row">
+                    <div style="display:flex;justify-content:space-between;gap:10px;align-items:center;margin-top:10px;">
+                        <span class="sub-text" style="font-weight:600;color:#e2e2e2;" data-i18n="mail_blur">Inbox blur</span>
+                        <div style="display:flex;align-items:center;gap:6px;">
+                            <button class="opacity-reset-btn" id="mailBlurReset" type="button" title="Reset to default" data-i18n-title="reset_default"><svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg></button>
+                            <span class="sub-text" id="mailBlurValue">2px</span>
+                        </div>
+                    </div>
+                    <input type="range" min="0" max="30" step="1" id="mailBlurSlider">
+                </div>
+            </div>
         </div>
 
     </div>

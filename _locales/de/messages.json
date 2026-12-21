@@ -107,6 +107,12 @@
     "card_blur": {
         "message": "Kartenunschärfe"
     },
+    "mail_opacity": {
+        "message": "Posteingangs-Deckkraft"
+    },
+    "mail_blur": {
+        "message": "Posteingangs-Unschärfe"
+    },
     "card_colors": {
         "message": "Kartenfarben"
     },

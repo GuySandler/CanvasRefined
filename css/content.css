@@ -998,10 +998,15 @@ html.cr-mail-quick-open #main {overflow: hidden !important;}
 html.cr-mail-pending #content {visibility: hidden !important; opacity: 0 !important;}
 
 #canvasrefined-mail-root.cr-mail {
-    --cr-mail-bg: var(--bcbackground-0, #ffffff);
-    --cr-mail-rail: color-mix(in srgb, var(--bcbackground-0, #ffffff) 82%, transparent);
-    --cr-mail-surface: color-mix(in srgb, var(--bcbackground-0, #ffffff) 90%, transparent);
-    --cr-mail-surface-2: color-mix(in srgb, var(--bcbackground-0, #ffffff) 75%, transparent);
+    /* Inbox opacity knob: set by the extension from Styles > Inbox opacity, and only while
+       a custom background is active. 100% leaves every surface exactly as it was; lower
+       values scale all of them so the wallpaper shows through the whole inbox instead of
+       only in the gaps. --cr-mail-blur does the same for the backdrop blur. */
+    --cr-mail-alpha: 100%;
+    --cr-mail-bg: color-mix(in srgb, var(--bcbackground-0, #ffffff) var(--cr-mail-alpha), transparent);
+    --cr-mail-rail: color-mix(in srgb, var(--bcbackground-0, #ffffff) calc(82 * var(--cr-mail-alpha) / 100), transparent);
+    --cr-mail-surface: color-mix(in srgb, var(--bcbackground-0, #ffffff) calc(90 * var(--cr-mail-alpha) / 100), transparent);
+    --cr-mail-surface-2: color-mix(in srgb, var(--bcbackground-0, #ffffff) calc(75 * var(--cr-mail-alpha) / 100), transparent);
     --cr-mail-hover: color-mix(in srgb, var(--bctext-0, #000000) 7%, transparent);
     --cr-mail-active: color-mix(in srgb, var(--bclinks, #418df1) 14%, transparent);
     --cr-mail-border: color-mix(in srgb, var(--bcborders, #c7cdd1) 58%, transparent);
@@ -1061,7 +1066,7 @@ html.cr-mail-pending #content {visibility: hidden !important; opacity: 0 !import
     gap: 14px;
     padding: env(safe-area-inset-top, 0px) 18px 0;
     border-bottom: 1px solid var(--cr-mail-border);
-    background: color-mix(in srgb, var(--bcbackground-0, #ffffff) 80%, transparent);
+    background: color-mix(in srgb, var(--bcbackground-0, #ffffff) calc(80 * var(--cr-mail-alpha) / 100), transparent);
     backdrop-filter: blur(8px);
     -webkit-backdrop-filter: blur(6px);
 }
@@ -1292,7 +1297,7 @@ html.cr-mail-pending #content {visibility: hidden !important; opacity: 0 !import
     min-width: 0;
     min-height: 0;
     border-right: 1px solid var(--cr-mail-border);
-    background: color-mix(in srgb, var(--bcbackground-0, #ffffff) 88%, transparent);
+    background: color-mix(in srgb, var(--bcbackground-0, #ffffff) calc(88 * var(--cr-mail-alpha) / 100), transparent);
     backdrop-filter: blur(10px);
     -webkit-backdrop-filter: blur(10px);
 }
@@ -1504,7 +1509,7 @@ html.cr-mail-pending #content {visibility: hidden !important; opacity: 0 !import
     flex: 0 0 auto;
     padding: 14px 28px 14px 22px;
     border-bottom: 1px solid var(--cr-mail-border);
-    background: color-mix(in srgb, var(--bcbackground-0, #ffffff) 90%, transparent);
+    background: color-mix(in srgb, var(--bcbackground-0, #ffffff) calc(90 * var(--cr-mail-alpha) / 100), transparent);
     backdrop-filter: blur(10px);
     -webkit-backdrop-filter: blur(10px);
 }
@@ -1602,7 +1607,7 @@ html.cr-mail-pending #content {visibility: hidden !important; opacity: 0 !import
     padding: 12px 15px;
     border: 1px solid var(--cr-mail-border);
     border-radius: 11px;
-    background: color-mix(in srgb, var(--bcbackground-0, #ffffff) 92%, transparent);
+    background: color-mix(in srgb, var(--bcbackground-0, #ffffff) calc(92 * var(--cr-mail-alpha) / 100), transparent);
     backdrop-filter: blur(10px);
     -webkit-backdrop-filter: blur(10px);
 }
@@ -1620,6 +1625,16 @@ html.cr-mail-pending #content {visibility: hidden !important; opacity: 0 !import
     font-weight: 800;
     text-transform: uppercase;
     letter-spacing: .05em;
+}
+/* Keyword hits from the search box. The tint is the theme's link colour (--cr-mail-accent
+   is --bclinks), kept translucent so message text stays readable on both palettes. */
+.cr-mail mark.cr-mail-hit {
+    /* A plain highlighter stroke: flat tint in the theme's link colour, square corners,
+       no border. Strength is the alpha - raise it for a heavier mark. */
+    background: color-mix(in srgb, var(--cr-mail-accent) 50%, transparent);
+    color: inherit;
+    border-radius: 0;
+    padding: 0 2px;
 }
 .cr-mail .cr-mail-msg-body {
     font-size: 14px;
@@ -1700,7 +1715,7 @@ html.cr-mail-pending #content {visibility: hidden !important; opacity: 0 !import
     padding: 12px 14px;
     border: 1px solid var(--cr-mail-border);
     border-radius: 12px;
-    background: color-mix(in srgb, var(--bcbackground-0, #ffffff) 92%, transparent);
+    background: color-mix(in srgb, var(--bcbackground-0, #ffffff) calc(92 * var(--cr-mail-alpha) / 100), transparent);
     backdrop-filter: blur(10px);
     -webkit-backdrop-filter: blur(10px);
 }
@@ -1764,7 +1779,7 @@ html.cr-mail-pending #content {visibility: hidden !important; opacity: 0 !import
     margin: auto;
     padding: 40px 46px;
     border-radius: 16px;
-    background: color-mix(in srgb, var(--bcbackground-0, #ffffff) 90%, transparent);
+    background: color-mix(in srgb, var(--bcbackground-0, #ffffff) calc(90 * var(--cr-mail-alpha) / 100), transparent);
     border: 1px solid var(--cr-mail-border);
     backdrop-filter: blur(12px);
     -webkit-backdrop-filter: blur(12px);
@@ -1907,9 +1922,12 @@ html.cr-mail-pending #content {visibility: hidden !important; opacity: 0 !import
     display: flex;
     flex-direction: column;
     width: min(660px, 100%);
+    /* dvh tracks a collapsing mobile browser bar, so the dialog never sits taller than
+       the visible area; vh is the fallback for browsers without dvh. */
     max-height: min(86vh, 760px);
+    max-height: min(86dvh, 760px);
     border-radius: 14px;
-    background: color-mix(in srgb, var(--bcbackground-0, #ffffff) 92%, transparent);
+    background: color-mix(in srgb, var(--bcbackground-0, #ffffff) calc(92 * var(--cr-mail-alpha) / 100), transparent);
     color: var(--cr-mail-text);
     border: 1px solid var(--cr-mail-border);
     backdrop-filter: blur(24px);
@@ -1925,6 +1943,16 @@ html.cr-mail-pending #content {visibility: hidden !important; opacity: 0 !import
     gap: 8px 12px;
     padding: 14px 18px;
     border-bottom: 1px solid var(--cr-mail-border);
+    /* The header and footer keep their size; only the middle scrolls. */
+    flex: 0 0 auto;
+}
+/* Everything between header and footer. min-height:0 is what lets a flex child actually
+   shrink below its content, which is the whole reason the attachments used to overflow. */
+.cr-mail .cr-mail-modal-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
 }
 .cr-mail .cr-mail-modal-head h2 {margin: 0; font-size: 16px; font-weight: 750;}
 .cr-mail .cr-mail-field {display: flex; flex-direction: column; gap: 6px; padding: 10px 18px; border-bottom: 1px solid var(--cr-mail-border);}
@@ -2163,6 +2191,8 @@ html.cr-mail-pending #content {visibility: hidden !important; opacity: 0 !import
     padding: 12px 18px 14px;
     border-top: 1px solid var(--cr-mail-border);
     flex-wrap: wrap;
+    /* The buttons never scroll out of reach, however long the draft gets. */
+    flex: 0 0 auto;
 }
 .cr-mail .cr-mail-checkbox {display: inline-flex; align-items: center; gap: 7px; color: var(--cr-mail-text-2); font-size: 12.5px; cursor: pointer;}
 .cr-mail .cr-mail-checkbox input {width: 14px; height: 14px; accent-color: var(--cr-mail-accent);}

@@ -107,6 +107,12 @@
     "card_blur": {
         "message": "Размытие карточек"
     },
+    "mail_opacity": {
+        "message": "Непрозрачность входящих"
+    },
+    "mail_blur": {
+        "message": "Размытие входящих"
+    },
     "card_colors": {
         "message": "Цвета карт"
     },

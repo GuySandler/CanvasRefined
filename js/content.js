@@ -2348,6 +2348,12 @@ function applyOptionsChanges(changes) {
             case "card_transparency":
             case "card_opacity":
             case "card_blur":
+            case "mail_opacity":
+            case "mail_blur":
+                applyCustomBackground();
+                break;
+            case "canvas_mail":
+                // Turning the new inbox on/off changes whether its glass knobs apply at all.
                 applyCustomBackground();
                 break;
 			case "gpa_advanced": {
@@ -2514,6 +2520,12 @@ async function applyCustomBackground() {
     const cardOpacity = Math.max(0, Math.min(100, Number(options.card_opacity ?? 80)));
     const cardBlur = Math.max(0, Math.min(30, Number(options.card_blur ?? 8)));
     const cardTransparent = 100 - cardOpacity;
+    // Canvas Mail Refined paints a full-screen surface of its own, so a custom background
+    // only shows through it when the Inbox opacity slider is dialled down (Styles page).
+    // With the new inbox off there is nothing to style, and 100% is a no-op. The blur half
+    // is applied by canvas-mail.js, which owns the overlay's inline styles.
+    const mailOn = options.canvas_mail === true;
+    const mailOpacity = mailOn ? Math.max(0, Math.min(100, Number(options.mail_opacity ?? 100))) : 100;
     // Solid colour: one flat fill, no image rules. The transparency opt-in is not
     // about the colour - it decides whether the page's surfaces turn see-through over
     // it (the glass treatment an image background always gets).
@@ -2882,6 +2894,14 @@ async function applyCustomBackground() {
             -webkit-backdrop-filter: none !important;
         }
         ` : ""}
+        /* Canvas Mail Refined: one knob scales every inbox surface (see --cr-mail-alpha in
+           content.css), so the wallpaper shows through the whole inbox instead of only in
+           the gaps. Left at 100% it is byte-for-byte the old appearance. The blur is not set
+           here: canvas-mail.js owns the overlay's inline background/backdrop-filter, and an
+           inline !important declaration beats any stylesheet rule. */
+        #canvasrefined-mail-root.cr-mail {
+            --cr-mail-alpha: ${mailOpacity}%;
+        }
         tr.student_assignment.assignment_graded.editable > * {
             border:none!important
         }`; 

@@ -53,6 +53,9 @@ top-level names would collide with content.js' globals.
 
     const state = {
         ready: false,
+        // Styles page glass knobs, until readFlag() has read them.
+        mailOpacity: 100,
+        mailBlur: 2,
         userId: null,
         userIdAt: 0,
         folder: "inbox",
@@ -143,6 +146,11 @@ top-level names would collide with content.js' globals.
     let replyRecipientGen = 0;
     const readPushQueue = new Map();
     const haystackCache = new WeakMap();
+    // Lowercased plain text of every message body we know about, keyed by conversation id.
+    // The list payload only carries a one-line preview, so without this a keyword that
+    // appears further down a thread is invisible to the search box.
+    const bodyTextCache = new Map();
+    let bodiesIndexed = false;
 
     // ---------------------------------------------------------------------
     // Small helpers
@@ -955,6 +963,22 @@ top-level names would collide with content.js' globals.
         root.style.setProperty("bottom", "auto");
     }
 
+    // Styles page > Inbox opacity / blur. The overlay's background and backdrop-filter are
+    // written inline with !important, so these have to be applied here: a stylesheet rule
+    // (even with !important) loses to an inline one.
+    const MAIL_GLASS_DEFAULTS = { opacity: 100, blur: 2 };
+
+    function clampNumber(value, fallback, max) {
+        const number = Number(value);
+        if (!Number.isFinite(number)) return fallback;
+        return Math.max(0, Math.min(max, number));
+    }
+
+    function readMailGlass(sync) {
+        state.mailOpacity = clampNumber(sync && sync.mail_opacity, MAIL_GLASS_DEFAULTS.opacity, 100);
+        state.mailBlur = clampNumber(sync && sync.mail_blur, MAIL_GLASS_DEFAULTS.blur, 30);
+    }
+
     // The native content column carries the themed glass surface (custom
     // background tint + blur). Copy it onto the overlay, then hide the native
     // column so its inbox cannot show through the glass.
@@ -970,8 +994,15 @@ top-level names would collide with content.js' globals.
         const cs = getComputedStyle(content);
         const transparent = cs.backgroundImage === "none"
             && /rgba?\(\s*0\s*,\s*0\s*,\s*0\s*,\s*0\s*\)/.test(cs.backgroundColor);
-        root.style.setProperty("background", transparent ? "var(--cr-mail-bg)" : cs.background, "important");
-        const blur = cs.backdropFilter && cs.backdropFilter !== "none" ? cs.backdropFilter : "none";
+        // --cr-mail-bg is tinted by --cr-mail-alpha (set from the Inbox opacity slider), so
+        // using it turns the overlay see-through over the wallpaper. Below 100% that has to
+        // win even when the content column still reports an opaque colour.
+        const glassed = state.mailOpacity < 100;
+        root.style.setProperty("background", (transparent || glassed) ? "var(--cr-mail-bg)" : cs.background, "important");
+        // The slider is absolute: 0 means no blur. Falling back to the content column's
+        // blur here made 0 render as the page's own blur (bg_blur, 8px by default), which
+        // is why "0px" looked like ~9px.
+        const blur = state.mailBlur > 0 ? "blur(" + state.mailBlur + "px)" : "none";
         root.style.setProperty("backdrop-filter", blur, "important");
         root.style.setProperty("-webkit-backdrop-filter", blur, "important");
         // The overlay is the whole mail surface: no rounded corners, even when
@@ -1354,6 +1385,12 @@ top-level names would collide with content.js' globals.
         renderCompose();
         const search = root.querySelector("#cr-mail-search");
         if (search && search.value !== state.search) search.value = state.search;
+        // renderAll() runs on every refresh: the body index is a full storage read, so it
+        // is filled once and then kept current by writeMailCache().
+        if (!bodiesIndexed) {
+            bodiesIndexed = true;
+            indexCachedBodies();
+        }
         root.classList.toggle("cr-mail-rail-open", state.railOpen);
         root.classList.toggle("cr-mail-mobile-reader", state.mobileReader && !!state.openId);
     }
@@ -1616,12 +1653,176 @@ top-level names would collide with content.js' globals.
     // Keywords are matched one by one (all of them must hit) across the people,
     // subject, preview and course of every cached conversation, so a search
     // covers the whole mailbox instead of only the rendered rows.
+    // --- Search: message bodies ----------------------------------------------
+    // Reading a body costs one request per thread, so the index starts from the detail
+    // cache and only tops itself up (bounded, a few at a time) while a search is active.
+    const BODY_PREFETCH_CREDITS = 60;
+    const BODY_PREFETCH_CONCURRENCY = 3;
+    let bodyPrefetchCredits = BODY_PREFETCH_CREDITS;
+    let bodyPrefetchRunning = false;
+
+    function indexCachedBodies() {
+        try {
+            chrome.storage.local.get(null, (all) => {
+                if (chrome.runtime.lastError || !all) return;
+                // Keys are per account, so match the prefix and parse the id off the end.
+                const prefix = CACHE_PREFIX + encodeURIComponent(location.origin) + "_";
+                let gained = false;
+                Object.keys(all).forEach((key) => {
+                    if (key.indexOf(prefix) !== 0) return;
+                    const marker = key.lastIndexOf("_detail_");
+                    if (marker === -1) return;
+                    const id = key.slice(marker + "_detail_".length);
+                    if (!/^\d+$/.test(id)) return;   // detail_index and friends
+                    const entry = all[key];
+                    const text = detailSearchText(entry && entry.data);
+                    if (!text) return;
+                    bodyTextCache.set(Number(id), text);
+                    gained = true;
+                });
+                if (gained) invalidateHaystacks();
+            });
+        } catch (_) { /* extension context gone */ }
+    }
+
+    async function fetchBodyText(id) {
+        try {
+            // Never mark a thread read just because it was searched.
+            const params = new URLSearchParams({ auto_mark_as_read: "false" });
+            const detail = await getJson(domain() + "/api/v1/conversations/" + id + "?" + params.toString());
+            return detailSearchText(detail);
+        } catch (_) {
+            return "";
+        }
+    }
+
+    // --- Search highlighting ---------------------------------------------------
+    // Opening a thread from a search marks the words that matched, in the theme's link
+    // colour, so a hit buried in a long message can be found without re-reading it.
+    function clearSearchHighlights(scope) {
+        if (!scope) return;
+        scope.querySelectorAll("mark.cr-mail-hit").forEach((mark) => {
+            const parent = mark.parentNode;
+            if (!parent) return;
+            while (mark.firstChild) parent.insertBefore(mark.firstChild, mark);
+            parent.removeChild(mark);
+        });
+    }
+
+    function highlightSearchHits(scope) {
+        if (!scope) return;
+        clearSearchHighlights(scope);
+        // Matches the list filter exactly: same tokens, same lower-casing, so the reader
+        // lights up precisely the words that put this thread in the results.
+        const needles = searchTokens().filter((token) => token.length > 1).sort((a, b) => b.length - a.length);
+        if (!needles.length) return;
+        const walker = document.createTreeWalker(scope, NodeFilter.SHOW_TEXT, {
+            acceptNode(node) {
+                if (!node.nodeValue || !node.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
+                const parent = node.parentElement;
+                if (!parent) return NodeFilter.FILTER_REJECT;
+                if (parent.closest("mark.cr-mail-hit, script, style")) return NodeFilter.FILTER_REJECT;
+                return NodeFilter.FILTER_ACCEPT;
+            },
+        });
+        const targets = [];
+        while (walker.nextNode()) targets.push(walker.currentNode);
+        targets.forEach((node) => {
+            const text = node.nodeValue;
+            const lower = text.toLowerCase();
+            const ranges = [];
+            needles.forEach((needle) => {
+                let at = lower.indexOf(needle);
+                while (at !== -1) {
+                    ranges.push([at, at + needle.length]);
+                    at = lower.indexOf(needle, at + needle.length);
+                }
+            });
+            if (!ranges.length) return;
+            ranges.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
+            const merged = [];
+            ranges.forEach((range) => {
+                const last = merged[merged.length - 1];
+                if (last && range[0] <= last[1]) last[1] = Math.max(last[1], range[1]);
+                else merged.push([range[0], range[1]]);
+            });
+            const fragment = document.createDocumentFragment();
+            let cursor = 0;
+            merged.forEach(([start, end]) => {
+                if (start > cursor) fragment.appendChild(document.createTextNode(text.slice(cursor, start)));
+                const mark = document.createElement("mark");
+                mark.className = "cr-mail-hit";
+                mark.textContent = text.slice(start, end);
+                fragment.appendChild(mark);
+                cursor = end;
+            });
+            if (cursor < text.length) fragment.appendChild(document.createTextNode(text.slice(cursor)));
+            if (node.parentNode) node.parentNode.replaceChild(fragment, node);
+        });
+    }
+
+    async function prefetchBodiesForSearch() {
+        if (bodyPrefetchRunning || !mounted || !root) return;
+        if (!searchTokens().length || bodyPrefetchCredits <= 0) return;
+        const missing = state.list.filter((conv) => conv && !bodyTextCache.has(Number(conv.id)));
+        if (!missing.length) return;
+        bodyPrefetchRunning = true;
+        try {
+            for (let i = 0; i < missing.length && bodyPrefetchCredits > 0; i += BODY_PREFETCH_CONCURRENCY) {
+                const batch = missing.slice(i, i + BODY_PREFETCH_CONCURRENCY);
+                bodyPrefetchCredits -= batch.length;
+                const texts = await Promise.all(batch.map((conv) => fetchBodyText(conv.id)));
+                let gained = false;
+                texts.forEach((text, index) => {
+                    if (!text) return;
+                    bodyTextCache.set(Number(batch[index].id), text);
+                    gained = true;
+                });
+                // Still searching? Then the new bodies may match: repaint.
+                if (gained) {
+                    invalidateHaystacks();
+                    if (mounted && searchTokens().length) renderList();
+                }
+            }
+        } catch (_) {
+            /* offline or rate limited: cached bodies still search */
+        } finally {
+            bodyPrefetchRunning = false;
+        }
+    }
+
     function searchTokens() {
         return String(state.search || "")
             .toLowerCase()
             .split(/\s+/)
             .map((token) => token.replace(/^["'“”‘’(\[]+|["'“”‘’.,;:!?)\]]+$/g, ""))
             .filter(Boolean);
+    }
+
+    function htmlToSearchText(html) {
+        if (!html) return "";
+        try {
+            const doc = new DOMParser().parseFromString(String(html), "text/html");
+            return doc.body ? doc.body.textContent : "";
+        } catch (_) {
+            return String(html).replace(/<[^>]*>/g, " ");
+        }
+    }
+
+    function detailSearchText(detail) {
+        if (!detail) return "";
+        const messages = Array.isArray(detail.messages) ? detail.messages : [];
+        const parts = [];
+        messages.forEach((message) => {
+            if (message && message.body) parts.push(htmlToSearchText(message.body));
+        });
+        return parts.join(" \n ").toLowerCase();
+    }
+
+    // Bodies change while the inbox is open (a thread gets read, a search fills them in),
+    // so the per-conversation haystack has to be dropped when that happens.
+    function invalidateHaystacks() {
+        state.list.forEach((conv) => { if (conv) haystackCache.delete(conv); });
     }
 
     function conversationHaystack(conv) {
@@ -1632,6 +1833,7 @@ top-level names would collide with content.js' globals.
             conv.last_message,
             conv.context_name,
             ...participantsOf(conv).map(personName),
+            bodyTextCache.get(Number(conv.id)) || "",
         ].filter(Boolean).join(" \n ").toLowerCase();
         haystackCache.set(conv, text);
         return text;
@@ -1905,7 +2107,18 @@ top-level names would collide with content.js' globals.
         try {
             chrome.storage.local.set({ [mailCacheKey(kind)]: { at: Date.now(), data, ...(extra || {}) } });
         } catch (_) { /* extension context gone */ }
-        if (kind.indexOf("detail_") === 0) touchDetailCache(kind.slice("detail_".length));
+        if (kind.indexOf("detail_") === 0) {
+            touchDetailCache(kind.slice("detail_".length));
+            // A thread just loaded: index its body so the next search can see it.
+            if (kind !== "detail_index") {
+                const id = Number(kind.slice("detail_".length));
+                const text = detailSearchText(data);
+                if (Number.isFinite(id) && text) {
+                    bodyTextCache.set(id, text);
+                    invalidateHaystacks();
+                }
+            }
+        }
     }
 
     // Full conversation bodies are cached one key per conversation, which grows
@@ -2306,11 +2519,21 @@ top-level names would collide with content.js' globals.
         const thread = reader.querySelector("#cr-mail-thread");
         if (thread) {
             settleContainerAnimation(thread);
+            highlightSearchHits(thread);
             // New conversation (or a reply that landed at the bottom) opens on the
             // newest message; starring or re-rendering a long thread must not
             // throw the reader back down to it.
             if (previousScroll === null || wasAtBottom) thread.scrollTop = thread.scrollHeight;
             else thread.scrollTop = previousScroll;
+            // Opening a thread from a search is the one case where the newest message is
+            // not what the reader wants: land on the words that matched instead.
+            if (previousScroll === null && state.search.trim()) {
+                const hit = thread.querySelector("mark.cr-mail-hit");
+                if (hit) {
+                    const offset = hit.getBoundingClientRect().top - thread.getBoundingClientRect().top;
+                    thread.scrollTop = Math.max(0, thread.scrollTop + offset - 60);
+                }
+            }
         }
         fitCourseHints(reader);
         state.readerConvId = conv.id;
@@ -3561,6 +3784,11 @@ top-level names would collide with content.js' globals.
                                 <select id="cr-mail-context" class="cr-mail-select">${composeContextOptions(compose.contextCode)}</select>
                             </div>
                         </label>`}
+                    <!-- Everything between the header and the footer scrolls: on a short
+                         screen the fixed sections (To / Subject / Message / Attachments)
+                         used to overflow the modal, which is overflow:hidden, so the
+                         attachments were clipped and overlapped the footer. -->
+                    <div class="cr-mail-modal-body">
                     <div class="cr-mail-field cr-mail-to-field">
                         <span class="cr-mail-field-label">${esc(t("mail_to", "To"))}</span>
                         ${chips ? `<div class="cr-mail-recipient-chips">${chips}</div>` : ""}
@@ -3589,6 +3817,7 @@ top-level names would collide with content.js' globals.
                         <div class="cr-mail-attachment-list" id="cr-mail-attachments">${attachments}</div>
                     </div>`}
                     ${compose.error ? `<div class="cr-mail-form-error" role="alert">${esc(compose.error)}</div>` : ""}
+                    </div>
                     <div class="cr-mail-modal-foot">
                         ${individual}
                         <div class="cr-mail-modal-buttons">
@@ -4181,6 +4410,13 @@ top-level names would collide with content.js' globals.
                 const scrollTop = changed ? 0 : (listEl ? listEl.scrollTop : 0);
                 renderList();
                 if (listEl) listEl.scrollTop = scrollTop;
+                // Bodies are not in the list payload: top the index up and repaint when
+                // new text lands, so a keyword from deeper in a thread shows up.
+                if (state.search.trim()) prefetchBodiesForSearch();
+                // Clearing or editing the query has to re-mark the open thread too,
+                // otherwise the old highlights stay on words that no longer match.
+                const openThread = root && root.querySelector("#cr-mail-thread");
+                if (openThread) highlightSearchHits(openThread);
             }, 90);
         }
     }
@@ -4350,9 +4586,10 @@ top-level names would collide with content.js' globals.
 
     function readFlag() {
         try {
-            chrome.storage.sync.get([STORAGE_KEY, "canvas_mail_active_contexts", "canvas_mail_course_colors", "cr_anim_entrance", "cr_anim_stagger", "hide_personal_details", "anon_fake_mail", "anon_mail_count", "anon_mail_courses", "anon_grade_seed"], (sync) => {
+            chrome.storage.sync.get([STORAGE_KEY, "canvas_mail_active_contexts", "canvas_mail_course_colors", "cr_anim_entrance", "cr_anim_stagger", "hide_personal_details", "anon_fake_mail", "anon_mail_count", "anon_mail_courses", "anon_grade_seed", "mail_opacity", "mail_blur"], (sync) => {
                 if (chrome.runtime.lastError) return;
                 enabled = !!(sync && sync[STORAGE_KEY] === true);
+                readMailGlass(sync);
                 readFakeMailSettings(sync);
                 state.activeContextsOnly = !sync || sync.canvas_mail_active_contexts !== false;
                 state.showCourseColors = !sync || sync.canvas_mail_course_colors !== false;
@@ -4433,6 +4670,13 @@ top-level names would collide with content.js' globals.
             scheduleMailChromeRefresh();
         }
         if (MAIL_SURFACE_KEYS.some((key) => changes[key])) scheduleMailChromeRefresh();
+        if (changes.mail_opacity || changes.mail_blur) {
+            readMailGlass({
+                mail_opacity: changes.mail_opacity ? changes.mail_opacity.newValue : state.mailOpacity,
+                mail_blur: changes.mail_blur ? changes.mail_blur.newValue : state.mailBlur,
+            });
+            scheduleMailChromeRefresh();
+        }
         if (!changes[STORAGE_KEY]) return;
         enabled = changes[STORAGE_KEY].newValue === true;
         if (!enabled) {

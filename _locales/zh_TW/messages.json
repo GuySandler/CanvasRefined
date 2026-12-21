@@ -107,6 +107,12 @@
     "card_blur": {
         "message": "卡片模糊"
     },
+    "mail_opacity": {
+        "message": "收件匣不透明度"
+    },
+    "mail_blur": {
+        "message": "收件匣模糊"
+    },
     "card_colors": {
         "message": "卡片颜色"
     },

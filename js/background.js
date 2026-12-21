@@ -4,7 +4,14 @@ if (typeof CRSync === "undefined" && typeof importScripts === "function") {
     try { importScripts("/js/sync-core.js"); } catch (e) { /* already loaded */ }
 }
 
-chrome.runtime.onInstalled.addListener(function () {
+chrome.runtime.onInstalled.addListener(function (details) {
+    // An update can change what a cache holds (new fields, new shapes, a fixed parser), and
+    // stale entries have no expiry to save them. Drop every cache this extension owns and
+    // let the systems that build them refill: the ones in the worker are refetched here,
+    // the ones in the page are re-requested from the tabs that are already open.
+    if (details && details.reason === "update") {
+        refreshAllCaches().catch(() => { /* never block the install path */ });
+    }
 
     let default_options = {
         "local": {
@@ -196,6 +203,12 @@ chrome.runtime.onInstalled.addListener(function () {
             "sidebar_opacity": 100,
             "bg_blur": 8,
             "sidebar_blur": 0,
+            "card_opacity": 80,
+            "card_blur": 8,
+            // Canvas Mail Refined glass knobs (Styles page > Inbox opacity / blur).
+            // 100% / 0px is the off position: nothing changes unless the sliders move.
+            "mail_opacity": 100,
+            "mail_blur": 2,
             "global_search": true,
             "grade_analytics": true,
             "grade_analytics_zones": false,
@@ -332,6 +345,73 @@ chrome.storage.local.get("cr_sync_schema").then(stored => {
     if (stored && stored.cr_sync_schema === CR_SYNC_SCHEMA) return undefined;
     return syncAfterInstall({ prefixes: true, markSchema: true });
 }).catch(() => { /* storage unavailable: try again on the next start */ });
+
+/* ---------------------------------------------------------------- caches on update */
+
+// Everything the extension caches, and nothing it remembers on your behalf. Caches are
+// derived data: the streak history, saved themes and settings are not in this list.
+const CACHE_KEYS = ["planner_cache_v1", "heatmap_widget_cache_v1", "daily_quote"];
+const CACHE_PREFIXES = [
+    "nasa_apod_",              // APOD payloads, their metadata and the "missing day" markers
+    "canvas_mail_cache_v1_",   // Canvas Mail Refined threads, detail pages, index
+    "canvas_mail_self_v1_",    // remembered /users/self id, revalidated on every page load
+    "canvasrefined_gs_cache_", // global-search course index
+];
+// Deliberately NOT cleared: canvas_mail_read_v1_* (which conversations you have already
+// read - that is state, not a cache, and clearing it would resurrect unread badges), the
+// images you picked from disk, and the theme undo snapshot.
+
+async function deleteAllCaches() {
+    let all = {};
+    try {
+        all = await chrome.storage.local.get(null);
+    } catch (e) {
+        return [];
+    }
+    const doomed = Object.keys(all).filter(key =>
+        CACHE_KEYS.indexOf(key) !== -1 || CACHE_PREFIXES.some(prefix => key.indexOf(prefix) === 0));
+    if (doomed.length) {
+        try { await chrome.storage.local.remove(doomed); } catch (e) { /* best effort */ }
+    }
+    return doomed;
+}
+
+// Page-level caches live in content scripts, which rebuild them on demand. Ask the open
+// Canvas tabs to refill instead of waiting for the next reload; tabs without the content
+// script simply reject the message.
+async function refreshOpenTabs() {
+    let tabs = [];
+    try {
+        tabs = await chrome.tabs.query({});
+    } catch (e) {
+        return;
+    }
+    await Promise.all(tabs.map(tab => new Promise(resolve => {
+        if (tab.id === undefined || tab.id === null) { resolve(); return; }
+        // Right after an update the old content scripts are orphaned and never answer, so
+        // never wait on them: the tab refills its own cache when it is next reloaded.
+        const timer = setTimeout(resolve, 2000);
+        const done = () => { clearTimeout(timer); resolve(); };
+        try {
+            chrome.tabs.sendMessage(tab.id, { message: "clearPlannerCache" }, () => {
+                void chrome.runtime.lastError;   // no content script, or an orphaned one
+                done();
+            });
+        } catch (e) {
+            done();
+        }
+    })));
+}
+
+async function refreshAllCaches() {
+    const removed = await deleteAllCaches();
+    // Worker-owned caches: fetch them now so the next page load has them ready.
+    try { await getDailyQuote(); } catch (e) { /* offline: refetched on demand */ }
+    try { await getNasaBackground(); } catch (e) { /* offline: refetched on demand */ }
+    await refreshOpenTabs();
+    console.log("Canvas Refined: cleared " + removed.length + " cache entries after update");
+    return removed;
+}
 
 // NASA serves APOD from its own site now: /wp-json/wp/v2/apod-basic/<YYMMDD>.
 // No API key and no per-key quota, but the response carries no usable CORS

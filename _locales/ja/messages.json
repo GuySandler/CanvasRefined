@@ -107,6 +107,12 @@
     "card_blur": {
         "message": "カードのぼかし"
     },
+    "mail_opacity": {
+        "message": "受信トレイの不透明度"
+    },
+    "mail_blur": {
+        "message": "受信トレイのぼかし"
+    },
     "card_colors": {
         "message": "カードの色"
     },
