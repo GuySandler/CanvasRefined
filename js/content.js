@@ -566,15 +566,92 @@ function applyHideSidebar() {
 }
 
 // The assignment page's details column repeats what the assignment header already
-// shows and takes half the width, so it is dropped there. CSS-only, so it survives
-// Canvas re-renders and SPA navigation; removed again on any other page.
+// shows and takes half the width, so it is dropped there - but only for students. For a TA
+// or teacher that column is where SpeedGrader and the submission list live, so they keep
+// it. CSS-only, so it survives Canvas re-renders and SPA navigation; removed again on any
+// other page.
 function isAssignmentShowPage() {
     return /^\/courses\/\d+\/assignments\/\d+(?!\/submissions)(?:\/|$)/.test(current_page);
+}
+
+// --- Course role (student vs. TA/teacher) -----------------------------------
+// The role arrives for free: /api/v1/courses already backs the grade badges, and
+// include[]=enrollments adds the caller's own enrollment to each course.
+const courseRoles = new Map();      // courseId -> "staff" | "student"
+let courseRolesRequest = null;
+
+function roleFromEnrollment(entry) {
+    const text = String((entry && (entry.type || entry.role || entry.base_role_type)) || "").toLowerCase();
+    if (!text) return "";
+    // Canvas reports the base role in `type` (TaEnrollment/TeacherEnrollment/...) and the
+    // school's own name in `role`, so both spellings are accepted.
+    if (/taenrollment|(^|\b)ta(\b|$)/.test(text)) return "staff";
+    if (/teacherenrollment|instructor|(^|\b)teacher(\b|$)|(^|\b)staff(\b|$)/.test(text)) return "staff";
+    if (/studentenrollment|(^|\b)student(\b|$)/.test(text)) return "student";
+    return "";
+}
+
+function absorbCourseRoles(courses) {
+    if (!Array.isArray(courses)) return false;
+    let gained = false;
+    courses.forEach((course) => {
+        if (!course || course.id == null) return;
+        const list = Array.isArray(course.enrollments) ? course.enrollments : [];
+        // Concluded enrollments still carry their role, and a course can hold several
+        // enrollments for one user (section-limited TA), so look at all active ones and
+        // let any staff role win: the column is needed for the grading side.
+        let role = "";
+        list.forEach((entry) => {
+            if (!entry || (entry.enrollment_state ?? "active") !== "active") return;
+            const found = roleFromEnrollment(entry);
+            if (found === "staff") role = "staff";
+            else if (found && !role) role = found;
+        });
+        if (!role) return;
+        if (courseRoles.get(String(course.id)) !== role) {
+            courseRoles.set(String(course.id), role);
+            gained = true;
+        }
+    });
+    return gained;
+}
+
+function currentCourseId() {
+    const match = String(current_page || "").match(/^\/courses\/(\d+)(?:\/|$)/);
+    return match ? match[1] : "";
+}
+
+function courseRole(courseId) {
+    return courseId ? (courseRoles.get(String(courseId)) || "") : "";
+}
+
+// Fallback for the case getGrades() never ran (GPA and dashboard grades both off): one
+// request per page load, only from a page that needs the answer.
+function ensureCourseRoles() {
+    if (courseRolesRequest) return courseRolesRequest;
+    courseRolesRequest = getData(`${domain}/api/v1/courses?enrollment_state=active&include[]=enrollments&per_page=100`)
+        .then((courses) => {
+            if (absorbCourseRoles(courses)) applyHideAssignmentSidebar();
+            return courses;
+        })
+        .catch(() => {
+            courseRolesRequest = null;   // allow a retry on the next page
+            return null;
+        });
+    return courseRolesRequest;
 }
 
 function applyHideAssignmentSidebar() {
     let style = document.getElementById("canvasrefined-hide-assignment-sidebar");
     if (!isAssignmentShowPage()) {
+        if (style) style.remove();
+        return;
+    }
+    const role = courseRole(currentCourseId());
+    // Role not known yet: keep the column hidden (so a student never sees it flash in) and
+    // ask once - the answer re-runs this function and restores the column for staff.
+    if (!role) ensureCourseRoles();
+    if (role === "staff") {
         if (style) style.remove();
         return;
     }
@@ -14570,8 +14647,13 @@ function getGrades(force = false) {
 
     gradesFetchedAt = Date.now();
     gradesStale = false;
-    const request = getData(`${domain}/api/v1/courses?${/*enrollment_state=active&*/""}include[]=concluded&include[]=total_scores&include[]=computed_current_score&include[]=current_grading_period_scores&per_page=100`);
+    // include[]=enrollments carries the caller's own role per course (student / TA /
+    // teacher), which the assignment page uses to decide whether to keep its sidebar.
+    const request = getData(`${domain}/api/v1/courses?${/*enrollment_state=active&*/""}include[]=concluded&include[]=total_scores&include[]=computed_current_score&include[]=current_grading_period_scores&include[]=enrollments&per_page=100`);
     grades = request;
+    // Refresh the sidebar decision once the roles are known: on an assignment page this
+    // is what restores the grading column for a TA.
+    request.then((courses) => { if (absorbCourseRoles(courses)) applyHideAssignmentSidebar(); }, () => {});
     // Never keep a failure cached: an expired session would otherwise leave the badges
     // blank for the whole session.
     request.catch(() => {
