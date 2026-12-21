@@ -1912,5 +1912,62 @@
     },
     "gpa_show_on_hover": {
         "message": "Show on hover"
+    },
+    "report_group_sync": {
+        "message": "Synchronisation"
+    },
+    "sync_usage_label": {
+        "message": "Utilisé dans la synchronisation :"
+    },
+    "sync_state_label": {
+        "message": "Paramètres synchronisés :"
+    },
+    "sync_state_count": {
+        "message": "{{COUNT}} paramètres"
+    },
+    "sync_upload_desc": {
+        "message": "Aligne le contenu de la synchronisation sur celui de cet appareil."
+    },
+    "sync_upload": {
+        "message": "Envoyer"
+    },
+    "sync_download_desc": {
+        "message": "Aligne cet appareil sur le contenu de la synchronisation."
+    },
+    "sync_download": {
+        "message": "Télécharger"
+    },
+    "sync_chunked": {
+        "message": "Réparti sur plusieurs éléments pour tenir dans la limite de 8 Ko de la synchronisation : {{KEYS}}"
+    },
+    "sync_mirror_missing": {
+        "message": "Pas encore envoyé : {{KEYS}}"
+    },
+    "sync_mirror_failed": {
+        "message": "Le dernier envoi a échoué pour : {{KEYS}}"
+    },
+    "sync_working": {
+        "message": "En cours…"
+    },
+    "sync_upload_done": {
+        "message": "{{COUNT}} élément(s) envoyé(s) vers la synchronisation Chrome."
+    },
+    "sync_download_done": {
+        "message": "{{COUNT}} élément(s) restauré(s) depuis la synchronisation Chrome."
+    },
+    "sync_download_missing": {
+        "message": "Rien encore dans la synchronisation pour : {{KEYS}}"
+    },
+    "sync_download_confirm": {
+        "message": "Cliquez à nouveau sur Télécharger pour remplacer les thèmes enregistrés et le CSS personnalisé de cet appareil par la copie synchronisée."
+    },
+    "sync_failed": {
+        "message": "Échec de la synchronisation. Réessayez dans une minute."
+    },
+    "sync_failed_count": {
+        "message": "Impossible d'écrire {{COUNT}} élément(s) - le stockage de la synchronisation est plein ou occupé."
+    },
+    "local_file_not_synced": {
+        "message": "Attention : les images de vos fichiers ne peuvent pas être synchronisées entre appareils"
     }
 }

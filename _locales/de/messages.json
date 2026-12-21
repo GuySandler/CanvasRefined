@@ -1912,5 +1912,62 @@
     },
     "gpa_show_on_hover": {
         "message": "Show on hover"
+    },
+    "report_group_sync": {
+        "message": "Synchronisierung"
+    },
+    "sync_usage_label": {
+        "message": "In der Synchronisierung belegt:"
+    },
+    "sync_state_label": {
+        "message": "Einstellungen in der Synchronisierung:"
+    },
+    "sync_state_count": {
+        "message": "{{COUNT}} Einstellungen"
+    },
+    "sync_upload_desc": {
+        "message": "Setzt den Inhalt der Synchronisierung auf den Stand dieses Geräts."
+    },
+    "sync_upload": {
+        "message": "Hochladen"
+    },
+    "sync_download_desc": {
+        "message": "Setzt dieses Gerät auf den Stand der Synchronisierung."
+    },
+    "sync_download": {
+        "message": "Herunterladen"
+    },
+    "sync_chunked": {
+        "message": "Auf mehrere Einträge verteilt, damit es in das 8-KB-Limit der Synchronisierung passt: {{KEYS}}"
+    },
+    "sync_mirror_missing": {
+        "message": "Noch nicht hochgeladen: {{KEYS}}"
+    },
+    "sync_mirror_failed": {
+        "message": "Der letzte Upload ist fehlgeschlagen für: {{KEYS}}"
+    },
+    "sync_working": {
+        "message": "Läuft…"
+    },
+    "sync_upload_done": {
+        "message": "{{COUNT}} Einträge in die Chrome-Synchronisierung hochgeladen."
+    },
+    "sync_download_done": {
+        "message": "{{COUNT}} Einträge aus der Chrome-Synchronisierung wiederhergestellt."
+    },
+    "sync_download_missing": {
+        "message": "Noch nichts in der Synchronisierung für: {{KEYS}}"
+    },
+    "sync_download_confirm": {
+        "message": "Klicke erneut auf Herunterladen, um die gespeicherten Themes und das benutzerdefinierte CSS dieses Geräts durch die synchronisierte Kopie zu ersetzen."
+    },
+    "sync_failed": {
+        "message": "Synchronisierung fehlgeschlagen. Versuche es in einer Minute erneut."
+    },
+    "sync_failed_count": {
+        "message": "{{COUNT}} konnten nicht geschrieben werden - der Synchronisierungsspeicher ist voll oder ausgelastet."
+    },
+    "local_file_not_synced": {
+        "message": "Achtung: Bilder aus deinen Dateien können nicht zwischen deinen Geräten synchronisiert werden"
     }
 }

@@ -115,7 +115,7 @@ If nobody is working on the feature, you can clone the dev branch and make your 
 
 - Should be a unqiue one/two word storage identifier to indicate its status. (ie "dark_mode" or "dashboard_grades")
 - If it has sub options (options that are specific to the main feature) these will also each need a unique identifier.
-- All options are synced and have a 8kb storage limit, so if your feature needs more than this please contact me.
+- All options are synced (`chrome.storage.sync`). Chrome rejects any single item over 8 KB, so a value that can grow past that must go through `CRSync.read` / `CRSync.write` in `js/sync-core.js`, which splits it across several sync items and rejoins it on read. Plain `chrome.storage.sync.set` is fine for anything that stays small.
 
 #### Changes to html/popup.html
 

@@ -116,6 +116,25 @@ const LANGUAGES = {
     "zh_TW": "中文 (繁體)"
 };
 const LANGUAGE_STORAGE_KEY = "selected_locale";
+
+// js/sync-core.js is loaded just before this file in popup.html. Guard the global anyway
+// so a missing module degrades to plain storage access instead of a ReferenceError.
+const Sync = (() => {
+    if (typeof CRSync !== "undefined" && CRSync) return CRSync;
+    console.error("[Canvas Refined] js/sync-core.js did not load in the popup.");
+    return {
+        isChunkKey: () => false,
+        read: (keys) => keys == null
+            ? chrome.storage.sync.get(null)
+            : chrome.storage.sync.get(Array.isArray(keys) ? keys : [keys]),
+        write: (values) => Promise.resolve(chrome.storage.sync.set(values)).then(
+            () => ({ ok: Object.keys(values), chunks: [], failed: [] }),
+            (e) => ({ ok: [], chunks: [], failed: [{ key: "", error: String(e) }] })),
+        summary: async () => ({ bytes: null, budget: 0, settingKeys: 0, chunked: [], missingMirror: [], notSynced: [] }),
+        upload: async () => ({ uploaded: [], mirrored: [], failed: [], unchanged: [] }),
+        download: async () => ({ restored: [], missing: [], failed: [], replaced: [], extraLocal: [], unchanged: [] }),
+    };
+})();
 let overrideMessages = null;
 
 async function loadOverrideMessages(locale) {
@@ -198,14 +217,14 @@ async function initLanguageSelector() {
         else opt.textContent = getMsg("language_auto") || label;
         sel.appendChild(opt);
     }
-    const stored = await chrome.storage.local.get(LANGUAGE_STORAGE_KEY);
+    const stored = await Sync.read(LANGUAGE_STORAGE_KEY);
     const current = stored[LANGUAGE_STORAGE_KEY] || "auto";
     sel.value = current;
     await loadOverrideMessages(current);
     if (current !== "auto") applyI18nOverride();
     sel.addEventListener("change", async () => {
         const next = sel.value;
-        await chrome.storage.local.set({ [LANGUAGE_STORAGE_KEY]: next });
+        await Sync.write({ [LANGUAGE_STORAGE_KEY]: next });
         await loadOverrideMessages(next);
         applyI18nOverride();
         // also update dynamic celebration labels etc that use getMsg
@@ -2773,13 +2792,17 @@ async function setup() {
                 const willOpen = !item.classList.contains("open");
                 items.forEach(other => setOpen(other, false));   // one panel at a time
                 if (willOpen) setOpen(item, true);
+                // Sync numbers are only read while the panel is visible.
+                if (willOpen && item.dataset.acc === "sync") updateSyncPanel();
                 chrome.storage.local.set({ "report_open_section": willOpen ? item.dataset.acc : "" });
             });
         });
         chrome.storage.local.get("report_open_section", stored => {
             const key = stored && stored["report_open_section"];
             const match = key ? items.find(i => i.dataset.acc === key) : null;
-            if (match) setOpen(match, true);
+            if (!match) return;
+            setOpen(match, true);
+            if (match.dataset.acc === "sync") updateSyncPanel();
         });
     }
 
@@ -2788,7 +2811,7 @@ async function setup() {
     function refreshReportSummaries() {
         const streakSummary = document.querySelector("#acc-summary-streak");
         if (streakSummary) {
-            chrome.storage.local.get("cr_streak_v1", stored => {
+            Sync.read("cr_streak_v1").then(stored => {
                 const restores = stored && stored.cr_streak_v1 && Number.isFinite(stored.cr_streak_v1.restores) ? stored.cr_streak_v1.restores : 0;
                 // The collapsed row only shows a counter once there is a counter to show.
                 streakSummary.textContent = restores > 0
@@ -2809,9 +2832,11 @@ async function setup() {
     setupReportAccordion();
     refreshReportSummaries();
     chrome.storage.onChanged.addListener((changes, area) => {
-        if ((area === "sync" && changes.hide_personal_details) || (area === "local" && changes.cr_streak_v1)) {
-            refreshReportSummaries();
-        }
+        if (area !== "sync") return;
+        // A chunked (large) streak history only emits c1:cr_streak_v1:* changes.
+        const streakChanged = !!changes.cr_streak_v1 ||
+            Object.keys(changes).some(key => key.indexOf("c1:cr_streak_v1:") === 0);
+        if (changes.hide_personal_details || streakChanged) refreshReportSummaries();
     });
 
     // Streak repair (report tab). Kept as a pure transform so the rule is easy to read: it
@@ -2835,7 +2860,7 @@ async function setup() {
     function updateStreakRestoreUsage() {
         const usage = document.querySelector("#streak-restore-usage");
         if (!usage) return;
-        chrome.storage.local.get("cr_streak_v1", stored => {
+        Sync.read("cr_streak_v1").then(stored => {
             const restores = stored && stored.cr_streak_v1 && Number.isFinite(stored.cr_streak_v1.restores) ? stored.cr_streak_v1.restores : 0;
             // Nothing to say before the first use: an empty line just adds noise.
             usage.textContent = restores > 0
@@ -2853,7 +2878,7 @@ async function setup() {
         streakRestoreBtn.addEventListener("click", async () => {
             const status = document.querySelector("#streak-restore-status");
             const setStatus = (msg) => { if (status) status.textContent = msg; };
-            const stored = await chrome.storage.local.get("cr_streak_v1");
+            const stored = await Sync.read("cr_streak_v1");
             const current = stored && stored.cr_streak_v1;
             // Work on a copy: nothing is persisted until the second click.
             const probe = restoreLatestBreak(current ? JSON.parse(JSON.stringify(current)) : current, popupDayKey(new Date()));
@@ -2874,7 +2899,7 @@ async function setup() {
                 return;
             }
             armedFor = "";
-            await chrome.storage.local.set({ cr_streak_v1: probe.state });
+            await Sync.write({ cr_streak_v1: probe.state });
             setStatus((getMsg("streak_restored") || "Restored {{DATE}}.").replace("{{DATE}}", pretty));
             updateStreakRestoreUsage();
         });
@@ -2955,6 +2980,133 @@ async function setup() {
         } catch (e) { /* estimate unsupported */ }
     }
     updateStorageUsage();
+
+    // ---- Report issue > Sync -------------------------------------------------
+    // "Upload" sets what sync holds to what this device has, "Download" sets this device
+    // to what sync holds. Both go through CRSync, which chunks values that do not fit in
+    // one sync item and turns a full quota into a readable message instead of a throw.
+    const syncStatusEl = document.querySelector("#sync-status");
+    const saySync = (msg) => { if (syncStatusEl) syncStatusEl.textContent = msg || ""; };
+
+    async function updateSyncPanel() {
+        if (!window.CRSync) return null;   // real module only: summary() is meaningless otherwise
+        const usageEl = document.querySelector("#sync-usage");
+        const stateEl = document.querySelector("#sync-state");
+        const summaryEl = document.querySelector("#acc-summary-sync");
+        const noteEl = document.querySelector("#sync-mirror-note");
+        let info = null;
+        try {
+            info = await Sync.summary();
+        } catch (e) {
+            return null;
+        }
+        if (!info) return null;
+        const usedText = info.bytes == null
+            ? getMsg("storage_unknown", "unknown")
+            : formatStorageBytes(info.bytes) + getMsg("storage_quota_100kb", " of 100 KB quota");
+        if (usageEl) usageEl.textContent = usedText;
+        if (stateEl) stateEl.textContent = replaceCountPlaceholder(getMsg("sync_state_count", "{{COUNT}} settings"), info.settingKeys);
+        if (summaryEl) summaryEl.textContent = info.bytes == null ? "" : formatStorageBytes(info.bytes);
+        if (noteEl) {
+            const bits = [];
+            const chunked = info.chunked.filter(c => c.chunks > 1);
+            if (chunked.length) {
+                bits.push(fillPlaceholders(
+                    getMsg("sync_chunked", "Split across several items to fit sync's 8 KB limit: {{KEYS}}"),
+                    { KEYS: chunked.map(c => c.key + " (" + c.chunks + ")").join(", ") }
+                ));
+            }
+            if (info.missingMirror.length) {
+                bits.push(fillPlaceholders(
+                    getMsg("sync_mirror_missing", "Not uploaded yet: {{KEYS}}"),
+                    { KEYS: info.missingMirror.join(", ") }
+                ));
+            }
+            // The background records mirror failures here (usually a full quota); without
+            // this line the only signal is a console warning.
+            try {
+                const lastError = await chrome.storage.local.get("cr_sync_last_error");
+                const failed = lastError && lastError.cr_sync_last_error && lastError.cr_sync_last_error.failed;
+                if (failed && failed.length) {
+                    bits.push(fillPlaceholders(
+                        getMsg("sync_mirror_failed", "The last backup upload failed for: {{KEYS}}"),
+                        { KEYS: failed.map(f => f.key).join(", ") }
+                    ));
+                }
+            } catch (e) { /* nothing recorded */ }
+            noteEl.textContent = bits.join(" ");
+            // The divider exists to separate the buttons from these details; with nothing
+            // to show it would just be a stray line at the bottom of the panel.
+            const divider = document.querySelector("#sync-detail-divider");
+            if (divider) divider.style.display = bits.length ? "" : "none";
+        }
+        return info;
+    }
+
+    const syncUploadBtn = document.querySelector("#sync-upload-btn");
+    if (syncUploadBtn && window.CRSync) {
+        let busy = false;
+        syncUploadBtn.addEventListener("click", async () => {
+            if (busy) return;
+            busy = true;
+            saySync(getMsg("sync_working", "Working…"));
+            try {
+                const report = await Sync.upload();
+                const written = report.uploaded.length + report.mirrored.length;
+                let text = replaceCountPlaceholder(getMsg("sync_upload_done", "Uploaded {{COUNT}} item(s) to Chrome sync."), written);
+                if (report.failed.length) {
+                    text += " " + replaceCountPlaceholder(getMsg("sync_failed_count", "{{COUNT}} could not be written - sync storage is full or busy."), report.failed.length);
+                }
+                saySync(text);
+            } catch (e) {
+                saySync(getMsg("sync_failed", "Sync failed. Try again in a minute."));
+            }
+            busy = false;
+            updateSyncPanel();
+            updateStorageUsage();
+        });
+    }
+
+    const syncDownloadBtn = document.querySelector("#sync-download-btn");
+    if (syncDownloadBtn && window.CRSync) {
+        // Two clicks rather than a native confirm(): a dialog would close the popup and
+        // take the pending storage write with it.
+        let armed = false;
+        let disarmTimer = null;
+        const disarm = () => {
+            armed = false;
+            clearTimeout(disarmTimer);
+            syncDownloadBtn.classList.remove("armed");
+        };
+        syncDownloadBtn.addEventListener("click", async () => {
+            if (!armed) {
+                armed = true;
+                syncDownloadBtn.classList.add("armed");
+                saySync(getMsg("sync_download_confirm", "Click Download again to replace this device's saved themes and custom CSS with the synced copy."));
+                clearTimeout(disarmTimer);
+                disarmTimer = setTimeout(() => { disarm(); saySync(""); }, 6000);
+                return;
+            }
+            disarm();
+            saySync(getMsg("sync_working", "Working…"));
+            try {
+                const report = await Sync.download();
+                let text = replaceCountPlaceholder(getMsg("sync_download_done", "Restored {{COUNT}} item(s) from Chrome sync."), report.restored.length);
+                if (report.missing.length) {
+                    text += " " + fillPlaceholders(getMsg("sync_download_missing", "Nothing in sync yet for: {{KEYS}}"), { KEYS: report.missing.join(", ") });
+                }
+                if (report.failed.length) {
+                    text += " " + replaceCountPlaceholder(getMsg("sync_failed_count", "{{COUNT}} could not be written - sync storage is full or busy."), report.failed.length);
+                }
+                saySync(text);
+            } catch (e) {
+                saySync(getMsg("sync_failed", "Sync failed. Try again in a minute."));
+            }
+            updateSyncPanel();
+        });
+    }
+
+    updateSyncPanel();
 
     const domainListEl = document.querySelector("#custom-domain-list");
     const addDomainBtn = document.querySelector("#add-domain-btn");
@@ -3515,8 +3667,10 @@ function saveCurrentTheme() {
 				"sidebar_blur": current["sidebar_blur"],
             }
             const now = new Date();
-            local["saved_themes"][now.getTime()] = trimmed;
-            chrome.storage.local.set({ "saved_themes": local["saved_themes"] }).then(() => {
+            // Nothing seeds saved_themes any more, so the first save starts from nothing.
+            const saved = local["saved_themes"] || {};
+            saved[now.getTime()] = trimmed;
+            chrome.storage.local.set({ "saved_themes": saved }).then(() => {
                 displaySavedThemes();
             });
         });        
@@ -3639,7 +3793,7 @@ function displaySavedThemes() {
     chrome.storage.local.get("saved_themes", local => {
         const target = document.getElementById("saved-themes");
         target.textContent = "";
-        Object.keys(local["saved_themes"]).forEach((key, index) => {
+        Object.keys(local["saved_themes"] || {}).forEach((key, index) => {
             const created = new Date(parseInt(key));
             let btn = makeElement("div", target, { "className": "saved-theme" });
             let title = makeElement("p", btn, { "className": "theme-button-title", "textContent": (getMsg("theme_number") || "Theme {{NUM}}").replace("{{NUM}}", index + 1)});
@@ -3651,8 +3805,9 @@ function displaySavedThemes() {
             });
             remove.addEventListener("click", () => {
                 chrome.storage.local.get("saved_themes", local => {
-                    delete local["saved_themes"][key];
-                    chrome.storage.local.set({ "saved_themes": local["saved_themes"] }).then(() => {
+                    const themes = local["saved_themes"] || {};
+                    delete themes[key];
+                    chrome.storage.local.set({ "saved_themes": themes }).then(() => {
                         btn.remove();
                     })
                 })
@@ -4308,6 +4463,12 @@ function showCardEditMenu(courseId, courseData) {
                 <input type="file" id="card-image-file" accept="image/*" style="display:none;">
             </div>
             <p class="sub-text" id="card-image-file-status" style="margin:6px 0 0;"></p>
+            <!-- Built after init, so the text comes from getMsg() directly: a data-i18n
+                 attribute here would never be applied (no re-run of the i18n pass). -->
+            <p class="cr-note cr-note-warn" style="margin:8px 0 0;">
+                <span class="cr-note-icon"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 9v4"/><path d="M10.363 3.591 2.257 17.5A1.5 1.5 0 0 0 3.543 20h16.914a1.5 1.5 0 0 0 1.286-2.5L13.637 3.59a1.5 1.5 0 0 0-2.574 0Z"/><path d="M12 16h.01"/></svg></span>
+                <span>${getMsg("local_file_not_synced", "Warning: Images from your files can not be synced between devices")}</span>
+            </p>
             <div class="card-image-preview" id="card-image-preview"></div>
         </div>
         

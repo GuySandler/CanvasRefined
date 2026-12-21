@@ -1616,6 +1616,11 @@
                     <input type="file" id="customBackgroundFile" accept="image/*" style="display:none;">
                 </div>
                 <p class="sub-text" id="customBackgroundFileStatus" style="margin:6px 0 0;"></p>
+                <!-- A file picked from disk is a base64 blob, far past what Chrome sync can hold. -->
+                <p class="cr-note cr-note-warn" style="margin:8px 0 0;">
+                    <span class="cr-note-icon"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 9v4"/><path d="M10.363 3.591 2.257 17.5A1.5 1.5 0 0 0 3.543 20h16.914a1.5 1.5 0 0 0 1.286-2.5L13.637 3.59a1.5 1.5 0 0 0-2.574 0Z"/><path d="M12 16h.01"/></svg></span>
+                    <span data-i18n="local_file_not_synced">Warning: Images from your files can not be synced between devices</span>
+                </p>
                 <!-- Solid colour: when set it wins over the presets and the image URL -->
                 <div id="customBackgroundSolidRow" style="margin-top:12px;">
                     <span class="sub-text" style="font-weight:600; color:#e2e2e2;" data-i18n="solid_color">Solid color</span>
@@ -1935,6 +1940,32 @@
                 <textarea class="card-input" id="rk_output"></textarea>
             </div>
         </section>
+        <section class="cr-acc-item" data-acc="sync">
+            <button class="cr-acc-head" type="button" aria-expanded="false" aria-controls="acc-body-sync">
+                <span class="cr-acc-icon"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8.1 8.1 0 0 0-15.5-2m-.5-4v4h4"/><path d="M4 13a8.1 8.1 0 0 0 15.5 2m.5 4v-4h-4"/></svg></span>
+                <span class="cr-acc-title" data-i18n="report_group_sync">Sync</span>
+                <span class="cr-acc-summary" id="acc-summary-sync"></span>
+                <span class="cr-acc-chevron"><svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6l-6 6"/></svg></span>
+            </button>
+            <div class="cr-acc-body" id="acc-body-sync">
+                <dl class="cr-kv">
+                    <dt data-i18n="sync_usage_label">Used in sync:</dt><dd id="sync-usage">…</dd>
+                    <dt data-i18n="sync_state_label">Settings in sync:</dt><dd id="sync-state">…</dd>
+                </dl>
+                <div class="cr-row">
+                    <span data-i18n="sync_upload_desc">Set what sync holds to what this device has.</span>
+                    <button class="cr-btn" id="sync-upload-btn" data-i18n="sync_upload">Upload</button>
+                </div>
+                <div class="cr-row">
+                    <span data-i18n="sync_download_desc">Set this device to what sync holds.</span>
+                    <button class="cr-btn" id="sync-download-btn" data-i18n="sync_download">Download</button>
+                </div>
+                <p class="cr-hint" id="sync-status"></p>
+                <!-- Only drawn when there is something to report, see updateSyncPanel(). -->
+                <div class="cr-divider" id="sync-detail-divider" style="display:none;"></div>
+                <p class="cr-hint" id="sync-mirror-note"></p>
+            </div>
+        </section>
         <section class="cr-acc-item" data-acc="dev">
             <button class="cr-acc-head" type="button" aria-expanded="false" aria-controls="acc-body-dev">
                 <span class="cr-acc-icon"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6z"/><circle cx="12" cy="12" r="2.5"/><path d="M3 3l18 18"/></svg></span>
@@ -2003,7 +2034,8 @@
             </div>
         </section>
         </div>
-    </div><script type="text/javascript" src="../js/gpa-core.js"></script>
+    </div><script type="text/javascript" src="../js/sync-core.js"></script>
+    <script type="text/javascript" src="../js/gpa-core.js"></script>
     <script type="text/javascript" src="../js/themes.js"></script>
     <script type="text/javascript" src="../js/backgrounds.js"></script>
     <script type="text/javascript" src="../js/popup.js"></script>

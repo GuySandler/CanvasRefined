@@ -2291,6 +2291,60 @@
     "report_group_storage": {
         "message": "Storage & cache"
     },
+    "report_group_sync": {
+        "message": "Sync"
+    },
+    "sync_usage_label": {
+        "message": "Used in sync:"
+    },
+    "sync_state_label": {
+        "message": "Settings in sync:"
+    },
+    "sync_state_count": {
+        "message": "{{COUNT}} settings"
+    },
+    "sync_upload_desc": {
+        "message": "Set what sync holds to what this device has."
+    },
+    "sync_upload": {
+        "message": "Upload"
+    },
+    "sync_download_desc": {
+        "message": "Set this device to what sync holds."
+    },
+    "sync_download": {
+        "message": "Download"
+    },
+    "sync_chunked": {
+        "message": "Split across several items to fit sync's 8 KB limit: {{KEYS}}"
+    },
+    "sync_mirror_missing": {
+        "message": "Not uploaded yet: {{KEYS}}"
+    },
+    "sync_mirror_failed": {
+        "message": "The last backup upload failed for: {{KEYS}}"
+    },
+    "sync_working": {
+        "message": "Working…"
+    },
+    "sync_upload_done": {
+        "message": "Uploaded {{COUNT}} item(s) to Chrome sync."
+    },
+    "sync_download_done": {
+        "message": "Restored {{COUNT}} item(s) from Chrome sync."
+    },
+    "sync_download_missing": {
+        "message": "Nothing in sync yet for: {{KEYS}}"
+    },
+    "sync_download_confirm": {
+        "message": "Click Download again to replace this device's saved themes and custom CSS with the synced copy."
+    },
+    "sync_failed": {
+        "message": "Sync failed. Try again in a minute."
+    },
+    "sync_failed_count": {
+        "message": "{{COUNT}} could not be written - sync storage is full or busy."
+    },
     "report_social_short": {
         "message": "Quicker help on Discord or GitHub - email is for private matters."
     },
@@ -2329,6 +2383,9 @@
     },
     "remove_file": {
         "message": "Remove file"
+    },
+    "local_file_not_synced": {
+        "message": "Warning: Images from your files can not be synced between devices"
     },
     "using_local_file": {
         "message": "Using this file instead of the URL above ({{SIZE}})."

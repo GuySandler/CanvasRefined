@@ -18,14 +18,14 @@
     "default_title": "Canvas Refined"
   },
   "background": {
-    "scripts": ["js/background.js"],
+    "scripts": ["js/sync-core.js", "js/background.js"],
     "service_worker": "js/background.js"
   },
   "options_page": "html/options.html",
   "content_scripts": [
     {
       "matches": ["https://*/*"],
-      "js": ["js/gpa-core.js", "css/darkmodecss.js", "js/backgrounds.js", "js/markdown.js", "js/content.js", "js/canvas-mail.js"],
+      "js": ["js/sync-core.js", "js/gpa-core.js", "css/darkmodecss.js", "js/backgrounds.js", "js/markdown.js", "js/content.js", "js/canvas-mail.js"],
       "run_at": "document_start"
     }
   ],

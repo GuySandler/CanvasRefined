@@ -1912,5 +1912,62 @@
     },
     "gpa_show_on_hover": {
         "message": "Show on hover"
+    },
+    "report_group_sync": {
+        "message": "Sincronização"
+    },
+    "sync_usage_label": {
+        "message": "Utilizado na sincronização:"
+    },
+    "sync_state_label": {
+        "message": "Definições na sincronização:"
+    },
+    "sync_state_count": {
+        "message": "{{COUNT}} definições"
+    },
+    "sync_upload_desc": {
+        "message": "Ajusta o conteúdo da sincronização ao que este dispositivo tem."
+    },
+    "sync_upload": {
+        "message": "Enviar"
+    },
+    "sync_download_desc": {
+        "message": "Ajusta este dispositivo ao que a sincronização tem."
+    },
+    "sync_download": {
+        "message": "Transferir"
+    },
+    "sync_chunked": {
+        "message": "Dividido por vários itens para caber no limite de 8 KB da sincronização: {{KEYS}}"
+    },
+    "sync_mirror_missing": {
+        "message": "Ainda não enviado: {{KEYS}}"
+    },
+    "sync_mirror_failed": {
+        "message": "O último envio falhou para: {{KEYS}}"
+    },
+    "sync_working": {
+        "message": "A processar…"
+    },
+    "sync_upload_done": {
+        "message": "{{COUNT}} item(ns) enviado(s) para a sincronização do Chrome."
+    },
+    "sync_download_done": {
+        "message": "{{COUNT}} item(ns) restaurado(s) da sincronização do Chrome."
+    },
+    "sync_download_missing": {
+        "message": "Ainda nada na sincronização para: {{KEYS}}"
+    },
+    "sync_download_confirm": {
+        "message": "Clica novamente em Transferir para substituir os temas guardados e o CSS personalizado deste dispositivo pela cópia sincronizada."
+    },
+    "sync_failed": {
+        "message": "A sincronização falhou. Tenta novamente dentro de um minuto."
+    },
+    "sync_failed_count": {
+        "message": "Não foi possível escrever {{COUNT}} - o armazenamento da sincronização está cheio ou ocupado."
+    },
+    "local_file_not_synced": {
+        "message": "Aviso: as imagens dos teus ficheiros não podem ser sincronizadas entre dispositivos"
     }
 }

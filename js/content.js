@@ -1,13 +1,46 @@
 const domain = window.location.origin;
 let current_page = window.location.pathname;
 
+// js/sync-core.js is injected before this file (see manifest.json) and defines CRSync.
+// It can still be missing in one case: a tab whose content scripts were registered by an
+// older build, which Chrome keeps until the tab is reloaded. Rather than throwing a
+// ReferenceError on every page, fall back to plain chrome.storage access - the behaviour
+// the extension had before chunked sync existed - and say so once in the console.
+// `Sync` is therefore CRSync when everything is in order, and a plain-storage stand-in
+// only when it is not.
+const Sync = (() => {
+    if (typeof CRSync !== "undefined" && CRSync) return CRSync;
+    console.error("[Canvas Refined] js/sync-core.js did not load in this page. " +
+        "Settings fall back to plain storage access; reload the extension at " +
+        "chrome://extensions and then reload this tab.");
+    const plain = {
+        isChunkKey: () => false,
+        read: (keys) => keys == null
+            ? chrome.storage.sync.get(null)
+            : chrome.storage.sync.get(Array.isArray(keys) ? keys : [keys]),
+        write: (values) => Promise.resolve(chrome.storage.sync.set(values)).then(
+            () => ({ ok: Object.keys(values), chunks: [], failed: [] }),
+            (e) => ({ ok: [], chunks: [], failed: [{ key: "", error: String(e) }] })),
+        remove: (keys) => chrome.storage.sync.remove(keys),
+        bytesInUse: () => Promise.resolve(null),
+        upload: async () => ({ uploaded: [], mirrored: [], failed: [], unchanged: [] }),
+        download: async () => ({ restored: [], missing: [], failed: [], replaced: [], extraLocal: [], unchanged: [] }),
+        migrate: async () => ({ uploaded: [], kept: [], failed: [] }),
+        adopt: async () => [],
+        summary: async () => ({ bytes: null, budget: 0, settingKeys: 0, chunked: [], missingMirror: [], notSynced: [] }),
+        PROMOTED: [], PREFIXED: [], MIRRORED: [], ALL_KEYS: [], NOT_SYNCED: [],
+    };
+    return plain;
+})();
+
 // --- i18n override: language toggle from popup ---
+// Lives in chrome.storage.sync so the language follows the account to other devices.
 const LANGUAGE_STORAGE_KEY = "selected_locale";
 let overrideMessages = null;
 let languageReady = null;
 async function loadLanguageOverride() {
     try {
-        const stored = await chrome.storage.local.get(LANGUAGE_STORAGE_KEY);
+        const stored = await Sync.read(LANGUAGE_STORAGE_KEY);
         const locale = stored[LANGUAGE_STORAGE_KEY];
         if (!locale || locale === "auto") { overrideMessages = null; return; }
         const url = chrome.runtime.getURL(`_locales/${locale}/messages.json`);
@@ -20,7 +53,7 @@ async function loadLanguageOverride() {
 }
 languageReady = loadLanguageOverride();
 chrome.storage.onChanged.addListener((changes, area) => {
-    if (area === "local" && changes[LANGUAGE_STORAGE_KEY]) {
+    if (area === "sync" && changes[LANGUAGE_STORAGE_KEY]) {
         loadLanguageOverride().then(() => {
             // re-apply to already-injected UI
             const backBtn = document.getElementById("canvasrefined-assignment-return");
@@ -1035,12 +1068,13 @@ function getSidebarStateKey(mode = getSidebarLayoutMode()) {
 
 async function getSidebarExpandedState(mode = getSidebarLayoutMode()) {
     const key = getSidebarStateKey(mode);
-    const result = await chrome.storage.local.get(key);
+    // storage.sync: a tiny layout preference, so it should follow the account.
+    const result = await Sync.read(key);
     return result[key] ?? false;
 }
 
 function setSidebarExpandedState(mode, expanded) {
-    chrome.storage.local.set({ [getSidebarStateKey(mode)]: expanded });
+    Sync.write({ [getSidebarStateKey(mode)]: expanded });
 }
 
 let assignments = null;
@@ -1879,6 +1913,9 @@ function startExtension() {
     });
 
     chrome.storage.sync.get(null, result => {
+        // Drop the chunk bookkeeping keys CRSync leaves for large values; they are not
+        // settings and would only add noise to `options`.
+        Object.keys(result).forEach(key => { if (Sync.isChunkKey(key)) delete result[key]; });
         options = { ...options, ...result };
         applyTodoAlternateColors();
         toggleAutoDarkMode();
@@ -1910,13 +1947,14 @@ function startExtension() {
         setTimeout(() => runDarkModeFixer(false), 4500);
     });
 
-    // Custom CSS lives in storage.local: sync's 8KB per-item quota dropped long stylesheets.
+    // Custom CSS is mirrored into storage.sync with chunking by CRSync, but the local copy
+    // stays authoritative for this device (it is rewritten on every keystroke).
     chrome.storage.local.get("custom_styles", local => {
         if (local && local["custom_styles"] !== undefined) {
             options = { ...options, custom_styles: local["custom_styles"] };
             applyAestheticChanges();
         } else {
-            chrome.storage.sync.get("custom_styles", sync => {
+            Sync.read("custom_styles").then(sync => {
                 if (sync && sync["custom_styles"]) {
                     chrome.storage.local.set({ custom_styles: sync["custom_styles"] });
                     options = { ...options, custom_styles: sync["custom_styles"] };
@@ -1930,7 +1968,7 @@ function startExtension() {
 
     chrome.storage.onChanged.addListener(applyOptionsChanges);
 
-    // Preload Better Todo subtasks (storage.local) so the first list render has them ready.
+    // Preload Better Todo subtasks (storage.sync) so the first list render has them ready.
     todoSubtasksLoad();
 
     console.log("Canvas Refined - running");
@@ -1939,6 +1977,9 @@ function startExtension() {
 function applyOptionsChanges(changes) {
     let rewrite = {};
     Object.keys(changes).forEach(key => {
+        // c1:* items are CRSync's chunk bookkeeping for a value that outgrew one sync
+        // item, not settings; the owning key still arrives through Sync.read.
+        if (Sync.isChunkKey(key)) return;
         rewrite[key] = changes[key].newValue;
     });
     options = { ...options, ...rewrite };
@@ -4793,7 +4834,7 @@ function crStreakTier(streak) {
 function crStreakLoad() {
     if (crStreakState) return Promise.resolve(crStreakState);
     if (crStreakLoadPromise) return crStreakLoadPromise;
-    crStreakLoadPromise = chrome.storage.local.get(CR_STREAK_STORAGE_KEY).then(stored => {
+    crStreakLoadPromise = Sync.read(CR_STREAK_STORAGE_KEY).then(stored => {
         const raw = stored && stored[CR_STREAK_STORAGE_KEY];
         crStreakState = {
             days: raw && typeof raw.days === "object" && raw.days ? raw.days : {},
@@ -4825,7 +4866,9 @@ function crStreakSave() {
         try {
             const payload = JSON.stringify(crStreakState);
             crStreakLastWritten = payload;
-            chrome.storage.local.set({ [CR_STREAK_STORAGE_KEY]: JSON.parse(payload) });
+            // storage.sync so earned history follows the account. sync's 8 KB per-item cap
+            // is handled by CRSync (chunked when a long streak history outgrows one item).
+            Sync.write({ [CR_STREAK_STORAGE_KEY]: JSON.parse(payload) });
         } catch (e) { /* storage full or gone: the in-memory streak still works */ }
     }, 1500);
 }
@@ -5079,13 +5122,25 @@ function crStreakSchedule() {
     });
 }
 
-// The report tab's "Restore streak" edits storage.local directly. Drop the cached state so
+// The report tab's "Restore streak" edits storage.sync directly. Drop the cached state so
 // the card re-renders instead of replaying the pre-repair copy. Our own saves echo back
 // through here too, so anything that matches what we hold (or last wrote) is ignored -
 // without that guard the re-render would write again and loop.
-chrome.storage.onChanged.addListener((changes, area) => {
-    if (area !== "local" || !changes[CR_STREAK_STORAGE_KEY]) return;
-    const incoming = changes[CR_STREAK_STORAGE_KEY].newValue;
+const CR_STREAK_CHUNK_PREFIX = "c1:" + CR_STREAK_STORAGE_KEY + ":";
+chrome.storage.onChanged.addListener(async (changes, area) => {
+    if (area !== "sync") return;
+    // A history big enough to be chunked only produces c1:* changes, so the logical key
+    // never appears: re-read the reassembled value in that case.
+    const chunked = Object.keys(changes).some(key => key.indexOf(CR_STREAK_CHUNK_PREFIX) === 0);
+    if (!changes[CR_STREAK_STORAGE_KEY] && !chunked) return;
+    let incoming = changes[CR_STREAK_STORAGE_KEY] ? changes[CR_STREAK_STORAGE_KEY].newValue : undefined;
+    if (incoming === undefined) {
+        try {
+            incoming = (await Sync.read(CR_STREAK_STORAGE_KEY))[CR_STREAK_STORAGE_KEY];
+        } catch (e) {
+            incoming = undefined;
+        }
+    }
     if (!incoming) return;
     const serialized = JSON.stringify(incoming);
     if (serialized === crStreakLastWritten) return;
@@ -5861,24 +5916,29 @@ function todoSubtasksLoad() {
     if (todoSubtasksLoaded) return Promise.resolve(todoSubtasks);
     if (todoSubtasksLoadPromise) return todoSubtasksLoadPromise;
     todoSubtasksLoadPromise = new Promise(resolve => {
-        try {
-            chrome.storage.local.get(TODO_SUBTASKS_STORAGE_KEY, res => {
-                const data = res && res[TODO_SUBTASKS_STORAGE_KEY];
-                todoSubtasks = (data && typeof data === "object" && !Array.isArray(data)) ? data : {};
-                todoSubtasksLoaded = true;
-                resolve(todoSubtasks);
-            });
-            // Never hold up the list if the storage callback goes missing.
-            setTimeout(() => {
-                if (!todoSubtasksLoaded) {
-                    todoSubtasksLoaded = true;
-                    resolve(todoSubtasks);
-                }
-            }, 1500);
-        } catch (e) {
-            // Storage unavailable: run with an empty map rather than blocking the list.
+        let settled = false;
+        const finish = (data) => {
+            if (settled) return;
+            settled = true;
+            todoSubtasks = (data && typeof data === "object" && !Array.isArray(data)) ? data : {};
             todoSubtasksLoaded = true;
             resolve(todoSubtasks);
+        };
+        // Never hold up the list if storage is slow (chunked values need several reads).
+        const timer = setTimeout(() => finish(todoSubtasks), 1500);
+        try {
+            // storage.sync: subtask checklists are user work, so they follow the account.
+            Sync.read(TODO_SUBTASKS_STORAGE_KEY).then(res => {
+                clearTimeout(timer);
+                finish(res && res[TODO_SUBTASKS_STORAGE_KEY]);
+            }, () => {
+                clearTimeout(timer);
+                finish(todoSubtasks);
+            });
+        } catch (e) {
+            // Storage unavailable: run with an empty map rather than blocking the list.
+            clearTimeout(timer);
+            finish(todoSubtasks);
         }
     });
     return todoSubtasksLoadPromise;
@@ -5888,9 +5948,8 @@ function todoSubtasksSave() {
     try {
         const payload = {};
         payload[TODO_SUBTASKS_STORAGE_KEY] = todoSubtasks;
-        const write = chrome.storage.local.set(payload);
-        // MV3 returns a promise: a quota/IO failure must not surface as an unhandled rejection.
-        if (write && typeof write.catch === "function") write.catch(() => {});
+        // CRSync chunk-loads the value into storage.sync and swallows quota failures.
+        Sync.write(payload);
     } catch (e) {
         logError(e);
     }
@@ -12802,7 +12861,8 @@ function setupQuizSafeModeBanner() {
     if (!isQuizPreTakePage()) return;
     if (document.getElementById("canvasrefined-quiz-safe-banner")) return;
 
-    chrome.storage.local.get("quiz_safe_mode_reminder_dismissed", local => {
+    // "Don't show again" is a preference, so it lives in storage.sync.
+    Sync.read("quiz_safe_mode_reminder_dismissed").then(local => {
         if (local && local.quiz_safe_mode_reminder_dismissed === true) return;
         chrome.storage.sync.get("quiz_safe_mode", sync => {
             const safeModeOn = sync && sync.quiz_safe_mode === true;
@@ -12857,7 +12917,7 @@ function injectQuizSafeModeBanner(safeModeOn) {
             title: chrome.i18n.getMessage("quiz_dont_show_title") || "Hides this reminder permanently. You can still toggle Quiz Safe Mode in the extension popup.",
         });
         dismissBtn.addEventListener("click", () => {
-            chrome.storage.local.set({ quiz_safe_mode_reminder_dismissed: true });
+            Sync.write({ quiz_safe_mode_reminder_dismissed: true });
             banner.remove();
         });
 
@@ -14952,28 +15012,29 @@ const GA_ZONE_COLORS = (() => {
 const GA_OPEN_KEY = "grade_analytics_open";
 
 async function getGradeAnalyticsOpenState() {
-    const result = await chrome.storage.local.get(GA_OPEN_KEY);
+    const result = await Sync.read(GA_OPEN_KEY);
     return result[GA_OPEN_KEY] ?? true;
 }
 
 function setGradeAnalyticsOpenState(open) {
-    chrome.storage.local.set({ [GA_OPEN_KEY]: open });
+    Sync.write({ [GA_OPEN_KEY]: open });
 }
 
 const GA_FIT_Y_KEY = "grade_analytics_fit_y";
 
 async function getGradeAnalyticsFitY() {
-    const result = await chrome.storage.local.get(GA_FIT_Y_KEY);
+    const result = await Sync.read(GA_FIT_Y_KEY);
     // On by default: the line chart scales to the data until the user turns it off.
     return result[GA_FIT_Y_KEY] ?? true;
 }
 
 function setGradeAnalyticsFitY(fit) {
-    chrome.storage.local.set({ [GA_FIT_Y_KEY]: fit });
+    Sync.write({ [GA_FIT_Y_KEY]: fit });
 }
 
 // Final-grade calculator settings per course: { weight, target, show }. The needed
-// score is always recomputed, never stored.
+// score is always recomputed, never stored. These are values the student typed in, so
+// they live in storage.sync (one tiny item per course) instead of storage.local.
 const GA_CALC_PREFIX = "grade_analytics_final_";
 
 function gaCalcStorageKey(courseId) {
@@ -14984,7 +15045,7 @@ async function getGaCalcSettings(courseId) {
     const empty = { weight: null, target: null, show: false };
     if (courseId == null) return empty;
     const key = gaCalcStorageKey(courseId);
-    const result = await chrome.storage.local.get(key);
+    const result = await Sync.read(key);
     const v = result[key];
     return v && typeof v === "object" ? v : empty;
 }
@@ -14994,7 +15055,7 @@ function saveGaCalcSettings() {
     if (courseId == null || !gaCalc) return;
     // Settings loaded for one course must never be persisted under another course's key.
     if (gaCalcCourseId != null && String(gaCalcCourseId) !== String(courseId)) return;
-    chrome.storage.local.set({ [gaCalcStorageKey(courseId)]: gaCalc });
+    Sync.write({ [gaCalcStorageKey(courseId)]: gaCalc });
 }
 
 let gaObserver = null;

@@ -180,7 +180,11 @@ h2 {margin-top: 20px;font-weight:600}
 .cr-btn.cr-danger:hover {background: #e7495e33;border-color: #e7495eb3;color: #ffb3bc;}
 /* Armed: the next click commits, so say it in the button itself. */
 .cr-btn.cr-danger.armed {background: #e7495e4d;border-color: #ff8092;color: #fff;box-shadow: 0 0 0 2px #e7495e40;}
+.cr-btn.armed {border-color: #e0a53ab3;background: #e0a53a2e;color: #ffd591;box-shadow: 0 0 0 2px #e0a53a2e;}
 .cr-note {margin: 0 0 10px;padding: 7px 10px;border-left: 3px solid #e0a53a;border-radius: 4px;background: #e0a53a1a;color: #e7c886;font-size: 11.5px;line-height: 1.45;}
+/* Note with a leading icon: used where an image is picked from the local disk. */
+.cr-note-warn {display: flex;align-items: flex-start;gap: 8px;}
+.cr-note-warn > .cr-note-icon {flex: 0 0 auto;display: inline-flex;margin-top: 1px;color: #e0a53a;}
 .cr-kv {display: grid;grid-template-columns: 1fr auto;gap: 5px 14px;margin: 0;font-size: 12px;}
 .cr-kv dt {margin: 0;color: #c7c7c7;}
 .cr-kv dd {margin: 0;color: #f0f0f0;font-weight: 600;text-align: right;font-variant-numeric: tabular-nums;}

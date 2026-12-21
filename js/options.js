@@ -4,7 +4,10 @@ let overrideMessages = null;
 
 async function loadLanguageOverride() {
     try {
-        const stored = await chrome.storage.local.get(LANGUAGE_STORAGE_KEY);
+        // Same guard as the other pages: never throw because sync-core.js is missing.
+        const stored = (typeof CRSync !== "undefined" && CRSync)
+            ? await CRSync.read(LANGUAGE_STORAGE_KEY)
+            : await chrome.storage.local.get(LANGUAGE_STORAGE_KEY);
         const locale = stored[LANGUAGE_STORAGE_KEY];
         if (!locale || locale === "auto") { overrideMessages = null; return; }
         const res = await fetch(chrome.runtime.getURL(`_locales/${locale}/messages.json`));

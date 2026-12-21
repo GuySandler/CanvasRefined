@@ -1912,5 +1912,62 @@
     },
     "gpa_show_on_hover": {
         "message": "Show on hover"
+    },
+    "report_group_sync": {
+        "message": "同步"
+    },
+    "sync_usage_label": {
+        "message": "同步已使用："
+    },
+    "sync_state_label": {
+        "message": "已同步的設定："
+    },
+    "sync_state_count": {
+        "message": "{{COUNT}} 項設定"
+    },
+    "sync_upload_desc": {
+        "message": "將同步中的內容設定為此裝置的資料。"
+    },
+    "sync_upload": {
+        "message": "上傳"
+    },
+    "sync_download_desc": {
+        "message": "將此裝置設定為同步中的內容。"
+    },
+    "sync_download": {
+        "message": "下載"
+    },
+    "sync_chunked": {
+        "message": "為符合 8 KB 的同步限制，已拆分為多個項目：{{KEYS}}"
+    },
+    "sync_mirror_missing": {
+        "message": "尚未上傳：{{KEYS}}"
+    },
+    "sync_mirror_failed": {
+        "message": "最近一次上傳失敗：{{KEYS}}"
+    },
+    "sync_working": {
+        "message": "處理中…"
+    },
+    "sync_upload_done": {
+        "message": "已將 {{COUNT}} 個項目上傳至 Chrome 同步。"
+    },
+    "sync_download_done": {
+        "message": "已從 Chrome 同步還原 {{COUNT}} 個項目。"
+    },
+    "sync_download_missing": {
+        "message": "同步中還沒有以下項目：{{KEYS}}"
+    },
+    "sync_download_confirm": {
+        "message": "再次點擊下載，即可用同步的副本取代此裝置已儲存的主題和自訂 CSS。"
+    },
+    "sync_failed": {
+        "message": "同步失敗。請一分鐘後再試一次。"
+    },
+    "sync_failed_count": {
+        "message": "有 {{COUNT}} 項無法寫入 - 同步儲存空間已滿或忙碌中。"
+    },
+    "local_file_not_synced": {
+        "message": "警告：你自己檔案中的圖片無法在裝置之間同步"
     }
 }

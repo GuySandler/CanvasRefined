@@ -1912,5 +1912,62 @@
     },
     "gpa_show_on_hover": {
         "message": "Show on hover"
+    },
+    "report_group_sync": {
+        "message": "Sincronización"
+    },
+    "sync_usage_label": {
+        "message": "Usado en la sincronización:"
+    },
+    "sync_state_label": {
+        "message": "Ajustes en la sincronización:"
+    },
+    "sync_state_count": {
+        "message": "{{COUNT}} ajustes"
+    },
+    "sync_upload_desc": {
+        "message": "Iguala el contenido de la sincronización al de este dispositivo."
+    },
+    "sync_upload": {
+        "message": "Subir"
+    },
+    "sync_download_desc": {
+        "message": "Iguala este dispositivo al contenido de la sincronización."
+    },
+    "sync_download": {
+        "message": "Descargar"
+    },
+    "sync_chunked": {
+        "message": "Dividido en varios elementos para caber en el límite de 8 KB de la sincronización: {{KEYS}}"
+    },
+    "sync_mirror_missing": {
+        "message": "Aún no subido: {{KEYS}}"
+    },
+    "sync_mirror_failed": {
+        "message": "La última subida ha fallado para: {{KEYS}}"
+    },
+    "sync_working": {
+        "message": "Procesando…"
+    },
+    "sync_upload_done": {
+        "message": "Se han subido {{COUNT}} elemento(s) a la sincronización de Chrome."
+    },
+    "sync_download_done": {
+        "message": "Se han restaurado {{COUNT}} elemento(s) desde la sincronización de Chrome."
+    },
+    "sync_download_missing": {
+        "message": "Todavía no hay nada en la sincronización para: {{KEYS}}"
+    },
+    "sync_download_confirm": {
+        "message": "Haz clic en Descargar otra vez para sustituir los temas guardados y el CSS personalizado de este dispositivo por la copia sincronizada."
+    },
+    "sync_failed": {
+        "message": "La sincronización ha fallado. Inténtalo de nuevo en un minuto."
+    },
+    "sync_failed_count": {
+        "message": "No se han podido escribir {{COUNT}} - el almacenamiento de la sincronización está lleno u ocupado."
+    },
+    "local_file_not_synced": {
+        "message": "Aviso: las imágenes de tus archivos no se pueden sincronizar entre dispositivos"
     }
 }

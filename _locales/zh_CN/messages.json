@@ -1912,5 +1912,62 @@
     },
     "gpa_show_on_hover": {
         "message": "Show on hover"
+    },
+    "report_group_sync": {
+        "message": "同步"
+    },
+    "sync_usage_label": {
+        "message": "同步中已用："
+    },
+    "sync_state_label": {
+        "message": "已同步的设置："
+    },
+    "sync_state_count": {
+        "message": "{{COUNT}} 项设置"
+    },
+    "sync_upload_desc": {
+        "message": "把同步中的内容设为本设备的数据。"
+    },
+    "sync_upload": {
+        "message": "上传"
+    },
+    "sync_download_desc": {
+        "message": "把本设备设为同步中的内容。"
+    },
+    "sync_download": {
+        "message": "下载"
+    },
+    "sync_chunked": {
+        "message": "为符合 8 KB 的同步限制，已拆分到多个条目：{{KEYS}}"
+    },
+    "sync_mirror_missing": {
+        "message": "尚未上传：{{KEYS}}"
+    },
+    "sync_mirror_failed": {
+        "message": "最近一次上传失败：{{KEYS}}"
+    },
+    "sync_working": {
+        "message": "处理中…"
+    },
+    "sync_upload_done": {
+        "message": "已向 Chrome 同步上传 {{COUNT}} 个条目。"
+    },
+    "sync_download_done": {
+        "message": "已从 Chrome 同步恢复 {{COUNT}} 个条目。"
+    },
+    "sync_download_missing": {
+        "message": "同步中还没有以下内容：{{KEYS}}"
+    },
+    "sync_download_confirm": {
+        "message": "再次点击下载，即可用同步的副本替换本设备已保存的主题和自定义 CSS。"
+    },
+    "sync_failed": {
+        "message": "同步失败。请一分钟后再试。"
+    },
+    "sync_failed_count": {
+        "message": "有 {{COUNT}} 项无法写入 - 同步存储空间已满或正忙。"
+    },
+    "local_file_not_synced": {
+        "message": "警告：你自己文件中的图片无法在设备之间同步"
     }
 }

@@ -1912,5 +1912,62 @@
     },
     "gpa_show_on_hover": {
         "message": "Show on hover"
+    },
+    "report_group_sync": {
+        "message": "Синхронизация"
+    },
+    "sync_usage_label": {
+        "message": "Занято в синхронизации:"
+    },
+    "sync_state_label": {
+        "message": "Настроек в синхронизации:"
+    },
+    "sync_state_count": {
+        "message": "{{COUNT}}"
+    },
+    "sync_upload_desc": {
+        "message": "Приводит содержимое синхронизации к состоянию этого устройства."
+    },
+    "sync_upload": {
+        "message": "Отправить"
+    },
+    "sync_download_desc": {
+        "message": "Приводит это устройство к состоянию синхронизации."
+    },
+    "sync_download": {
+        "message": "Скачать"
+    },
+    "sync_chunked": {
+        "message": "Разбито на несколько элементов, чтобы уложиться в лимит синхронизации 8 КБ: {{KEYS}}"
+    },
+    "sync_mirror_missing": {
+        "message": "Ещё не отправлено: {{KEYS}}"
+    },
+    "sync_mirror_failed": {
+        "message": "Не удалось выполнить последнюю отправку: {{KEYS}}"
+    },
+    "sync_working": {
+        "message": "Выполняется…"
+    },
+    "sync_upload_done": {
+        "message": "В синхронизацию Chrome отправлено элементов: {{COUNT}}."
+    },
+    "sync_download_done": {
+        "message": "Из синхронизации Chrome восстановлено элементов: {{COUNT}}."
+    },
+    "sync_download_missing": {
+        "message": "В синхронизации пока ничего нет для: {{KEYS}}"
+    },
+    "sync_download_confirm": {
+        "message": "Нажмите «Скачать» ещё раз, чтобы заменить сохранённые темы и свой CSS этого устройства синхронизированной копией."
+    },
+    "sync_failed": {
+        "message": "Синхронизация не удалась. Попробуйте снова через минуту."
+    },
+    "sync_failed_count": {
+        "message": "Не удалось записать элементов: {{COUNT}} - хранилище синхронизации заполнено или занято."
+    },
+    "local_file_not_synced": {
+        "message": "Внимание: изображения из ваших файлов нельзя синхронизировать между устройствами"
     }
 }

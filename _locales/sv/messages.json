@@ -1912,5 +1912,62 @@
     },
     "gpa_show_on_hover": {
         "message": "Show on hover"
+    },
+    "report_group_sync": {
+        "message": "Synkronisering"
+    },
+    "sync_usage_label": {
+        "message": "Använt i synkroniseringen:"
+    },
+    "sync_state_label": {
+        "message": "Inställningar i synkroniseringen:"
+    },
+    "sync_state_count": {
+        "message": "{{COUNT}} inställningar"
+    },
+    "sync_upload_desc": {
+        "message": "Ställer in synkroniseringens innehåll efter vad den här enheten har."
+    },
+    "sync_upload": {
+        "message": "Ladda upp"
+    },
+    "sync_download_desc": {
+        "message": "Ställer in den här enheten efter vad synkroniseringen har."
+    },
+    "sync_download": {
+        "message": "Ladda ner"
+    },
+    "sync_chunked": {
+        "message": "Uppdelat på flera objekt för att rymmas inom synkroniseringens gräns på 8 kB: {{KEYS}}"
+    },
+    "sync_mirror_missing": {
+        "message": "Inte uppladdat än: {{KEYS}}"
+    },
+    "sync_mirror_failed": {
+        "message": "Den senaste uppladdningen misslyckades för: {{KEYS}}"
+    },
+    "sync_working": {
+        "message": "Arbetar…"
+    },
+    "sync_upload_done": {
+        "message": "Laddade upp {{COUNT}} objekt till Chrome-synkroniseringen."
+    },
+    "sync_download_done": {
+        "message": "Återställde {{COUNT}} objekt från Chrome-synkroniseringen."
+    },
+    "sync_download_missing": {
+        "message": "Inget i synkroniseringen än för: {{KEYS}}"
+    },
+    "sync_download_confirm": {
+        "message": "Klicka på Ladda ner igen för att ersätta den här enhetens sparade teman och anpassade CSS med den synkroniserade kopian."
+    },
+    "sync_failed": {
+        "message": "Synkroniseringen misslyckades. Försök igen om en minut."
+    },
+    "sync_failed_count": {
+        "message": "{{COUNT}} kunde inte skrivas - synkroniseringslagringen är full eller upptagen."
+    },
+    "local_file_not_synced": {
+        "message": "Varning: bilder från dina filer kan inte synkroniseras mellan enheter"
     }
 }

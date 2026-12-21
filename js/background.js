@@ -1,3 +1,9 @@
+// Chrome's MV3 background loads only "service_worker"; the manifest's "scripts" array is
+// the Firefox path, which loads this file for us. Pull it in when it is missing.
+if (typeof CRSync === "undefined" && typeof importScripts === "function") {
+    try { importScripts("/js/sync-core.js"); } catch (e) { /* already loaded */ }
+}
+
 chrome.runtime.onInstalled.addListener(function () {
 
     let default_options = {
@@ -5,8 +11,9 @@ chrome.runtime.onInstalled.addListener(function () {
             "previous_colors": null,
             "previous_theme": null,
             "errors": [],
-            "saved_themes": {},
-            "liked_themes": [],
+            // saved_themes / liked_themes are deliberately not seeded: an empty default
+            // written on a new device would be mirrored into sync and overwrite the
+            // collection another device already put there.
         },
         "sync": {
             "dark_preset": {
@@ -237,9 +244,94 @@ chrome.runtime.onInstalled.addListener(function () {
                     }
                 });
             }
+
+            // Settings start syncing as soon as this version is installed: data that used
+            // to be local-only (streak history, subtasks, custom CSS, saved themes, the
+            // per-course final-grade settings) is pushed to chrome.storage.sync once, then
+            // read from there.
+            syncAfterInstall({ prefixes: true });
         });
     });
 });
+
+// One-shot upload after install/update. Mirrored keys (saved_themes, custom_styles) keep
+// whatever sync already holds, so a second device does not overwrite the first. Promoted
+// keys have no local copy once synced, so a local one that exists is newest and wins.
+async function syncAfterInstall(options) {
+    try {
+        // Reading all of local storage is only cheap enough for the install-time pass.
+        const report = await CRSync.migrate({ prefixes: !!(options && options.prefixes) });
+        // A brand new device has empty local slots: fill them from sync so themes and
+        // custom CSS arrive without pressing "Download from sync".
+        const adopted = await CRSync.adopt();
+        if (report.uploaded.length || report.failed.length || adopted.length) {
+            await chrome.storage.sync.set({ cr_sync_last_auto: Date.now() });
+            console.log("Canvas Refined: auto-synced", report, { adopted });
+        }
+        // Only record the schema once a run finished, so a failed one is retried.
+        if (options && options.markSchema) {
+            await chrome.storage.local.set({ cr_sync_schema: CR_SYNC_SCHEMA });
+        }
+        return report;
+    } catch (e) {
+        console.warn("Canvas Refined: auto-sync failed", e);
+        return null;
+    }
+}
+
+// saved_themes / custom_styles stay in storage.local (sync's 8 KB per-item cap and the
+// write-rate limit make them a poor fit for live writes) but are mirrored up to sync on a
+// delay so another device can pull them. Debounced: the CSS box saves on every keystroke.
+const MIRROR_DELAY_MS = 4000;
+let mirrorTimer = null;
+let mirrorPending = {};
+
+function queueMirror(key, value) {
+    if (CRSync.MIRRORED.indexOf(key) === -1) return;
+    if (value === undefined) return;
+    mirrorPending[key] = value;
+    clearTimeout(mirrorTimer);
+    mirrorTimer = setTimeout(flushMirror, MIRROR_DELAY_MS);
+}
+
+async function flushMirror() {
+    mirrorTimer = null;
+    const batch = mirrorPending;
+    mirrorPending = {};
+    if (!Object.keys(batch).length) return;
+    try {
+        const result = await CRSync.write(batch);
+        if (result.failed.length) {
+            // Most likely the 100 KB sync budget. Keep the local copy and say so in the
+            // Report issue > Sync panel instead of retrying in a loop.
+            chrome.storage.local.set({ cr_sync_last_error: { at: Date.now(), failed: result.failed } });
+            console.warn("Canvas Refined: sync mirror failed", result.failed);
+        } else {
+            chrome.storage.local.remove("cr_sync_last_error");
+            chrome.storage.sync.set({ cr_sync_last_mirror: Date.now() });
+        }
+    } catch (e) {
+        console.warn("Canvas Refined: sync mirror failed", e);
+    }
+}
+
+chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== "local") return;
+    Object.keys(changes).forEach(key => queueMirror(key, changes[key].newValue));
+});
+
+// A startup pass catches the cases onInstalled cannot: the worker was asleep, the
+// browser was offline at update time, or a chunk write previously failed on quota.
+chrome.runtime.onStartup.addListener(() => { syncAfterInstall(); });
+
+// onInstalled only fires when the version number changes, so the migration is also gated
+// on a schema flag written after a successful run: the first time the worker starts with
+// sync-capable code on a device it uploads local leftovers once, then never again.
+const CR_SYNC_SCHEMA = 2;
+chrome.storage.local.get("cr_sync_schema").then(stored => {
+    if (stored && stored.cr_sync_schema === CR_SYNC_SCHEMA) return undefined;
+    return syncAfterInstall({ prefixes: true, markSchema: true });
+}).catch(() => { /* storage unavailable: try again on the next start */ });
 
 // NASA serves APOD from its own site now: /wp-json/wp/v2/apod-basic/<YYMMDD>.
 // No API key and no per-key quota, but the response carries no usable CORS

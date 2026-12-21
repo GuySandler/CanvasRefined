@@ -1912,5 +1912,62 @@
     },
     "gpa_show_on_hover": {
         "message": "Show on hover"
+    },
+    "report_group_sync": {
+        "message": "同期"
+    },
+    "sync_usage_label": {
+        "message": "同期で使用中:"
+    },
+    "sync_state_label": {
+        "message": "同期中の設定:"
+    },
+    "sync_state_count": {
+        "message": "{{COUNT}}件の設定"
+    },
+    "sync_upload_desc": {
+        "message": "同期の内容をこのデバイスの状態に合わせます。"
+    },
+    "sync_upload": {
+        "message": "アップロード"
+    },
+    "sync_download_desc": {
+        "message": "このデバイスを同期の内容に合わせます。"
+    },
+    "sync_download": {
+        "message": "ダウンロード"
+    },
+    "sync_chunked": {
+        "message": "同期の8 KB制限に収めるため、複数の項目に分割されています: {{KEYS}}"
+    },
+    "sync_mirror_missing": {
+        "message": "まだアップロードされていません: {{KEYS}}"
+    },
+    "sync_mirror_failed": {
+        "message": "最後のアップロードに失敗しました: {{KEYS}}"
+    },
+    "sync_working": {
+        "message": "処理中…"
+    },
+    "sync_upload_done": {
+        "message": "{{COUNT}}件の項目をChromeの同期にアップロードしました。"
+    },
+    "sync_download_done": {
+        "message": "Chromeの同期から{{COUNT}}件の項目を復元しました。"
+    },
+    "sync_download_missing": {
+        "message": "同期にはまだ何もありません: {{KEYS}}"
+    },
+    "sync_download_confirm": {
+        "message": "もう一度ダウンロードをクリックすると、このデバイスに保存されたテーマとカスタムCSSが同期されたコピーに置き換わります。"
+    },
+    "sync_failed": {
+        "message": "同期に失敗しました。1分後にもう一度お試しください。"
+    },
+    "sync_failed_count": {
+        "message": "{{COUNT}}件を書き込めませんでした。同期ストレージがいっぱいかビジー状態です。"
+    },
+    "local_file_not_synced": {
+        "message": "警告: 自分のファイルの画像はデバイス間で同期できません"
     }
 }
