@@ -179,6 +179,7 @@ function setupNavigationListener() {
         // the badges re-render with the fresh data instead of keeping the old ones.
         lastDashboardCardSignature = null;
         watchSequenceFooter();
+        watchFilePreview();
         applyHideSidebar();
         applyHideAssignmentSidebar();
         applyNotesSuppressor();
@@ -664,6 +665,127 @@ function applyHideAssignmentSidebar() {
             #not_right_side { width: 100% !important; max-width: 100% !important; }
         `;
         (document.head || document.documentElement).appendChild(style);
+    }
+}
+
+/* Module item / file previews -------------------------------------------------
+Canvas renders a file preview in an iframe at a fixed pixel height, which leaves most of
+the window empty below a PDF or a document. The preview is stretched to the bottom of the
+viewport instead. It is located structurally (the only frame in the content column) rather
+than by id, because Canvas has changed that markup more than once.
+*/
+let filePreviewObserver = null;
+let filePreviewRaf = null;
+
+function isFilePreviewPage() {
+    return /^\/courses\/\d+\/(modules\/items|files)\/\d+/.test(current_page)
+        || /^\/files\/\d+/.test(current_page);
+}
+
+function filePreviewFrame() {
+    if (!isFilePreviewPage()) return null;
+    const scope = document.querySelector(".ic-Layout-contentMain")
+        || document.querySelector("#content")
+        || document.querySelector("#not_right_side");
+    if (!scope) return null;
+    return scope.querySelector("#file_preview_container iframe, .file-preview-container iframe, iframe#file_preview, iframe.preview, iframe");
+}
+
+// Distance from the bottom of `node` to the bottom of the last thing drawn after it, in
+// document coordinates: following siblings at every level up to <body>.
+function contentHeightAfter(node, scrollY) {
+    const bottom = node.getBoundingClientRect().bottom + scrollY;
+    let lowest = bottom;
+    let current = node;
+    while (current && current !== document.body && current !== document.documentElement) {
+        let sibling = current.nextElementSibling;
+        while (sibling) {
+            const rect = sibling.getBoundingClientRect();
+            if (rect.height > 0) lowest = Math.max(lowest, rect.bottom + scrollY);
+            sibling = sibling.nextElementSibling;
+        }
+        current = current.parentElement;
+    }
+    return Math.max(0, lowest - bottom);
+}
+
+function applyFilePreviewHeight() {
+    const frame = filePreviewFrame();
+    if (!frame) return;
+    const rect = frame.getBoundingClientRect();
+    if (!Number.isFinite(rect.top)) return;
+    // The height Canvas gave it, captured before the first change: the preview is never
+    // made shorter than it already was.
+    if (!frame.dataset.crPreviewBase) {
+        frame.dataset.crPreviewBase = String(Math.max(200, Math.round(rect.height)));
+        // How much the page already scrolled at Canvas' own height: the preview may add no
+        // more than this.
+        frame.dataset.crPreviewOverflow = String(Math.max(0, document.documentElement.scrollHeight - window.innerHeight));
+    }
+    const base = Number(frame.dataset.crPreviewBase) || 0;
+    // Document-relative, never viewport-relative: a top that moves with the scroll made the
+    // frame grow on every scroll plus mutation, which is what turned the whole page into a
+    // scrollbar.
+    const scrollY = window.scrollY || window.pageYOffset || 0;
+    const docTop = rect.top + scrollY;
+    // Anything that sits below the preview (Canvas' footer, previous/next links) has to stay
+    // on screen, or growing the frame only adds page scroll. scrollHeight cannot be used for
+    // this: it is clamped to the viewport on a short page, which reports the empty space as
+    // content below. Walk the following siblings instead.
+    const reserved = contentHeightAfter(frame, scrollY);
+    const target = Math.round(window.innerHeight - docTop - reserved - 24);
+    let height = Math.max(base, target);
+    if (frame.style.getPropertyValue("height") !== height + "px") {
+        frame.style.setProperty("height", height + "px", "important");
+    }
+    // Margins are not part of getBoundingClientRect(), and a wrapping container can add its
+    // own padding on top, so the estimate can overshoot by a few pixels - and any overshoot
+    // shows the page scrollbar. Measure what actually happened and walk back until the page
+    // is no taller than it was before the preview grew. Never below Canvas' own height.
+    const baseline = Number(frame.dataset.crPreviewOverflow) || 0;
+    for (let pass = 0; pass < 3 && height > base; pass++) {
+        const overflow = document.documentElement.scrollHeight - window.innerHeight;
+        if (overflow <= baseline) break;
+        height = Math.max(base, height - (overflow - baseline));
+        frame.style.setProperty("height", height + "px", "important");
+    }
+    // Some previews sit in a wrapper that clips them to Canvas' original height.
+    const wrapper = frame.parentElement;
+    if (wrapper && wrapper !== document.body) {
+        const max = getComputedStyle(wrapper).maxHeight;
+        if (max && max !== "none") wrapper.style.setProperty("max-height", "none", "important");
+    }
+}
+
+function watchFilePreview() {
+    if (!isFilePreviewPage()) {
+        if (filePreviewObserver) {
+            filePreviewObserver.disconnect();
+            filePreviewObserver = null;
+        }
+        return;
+    }
+    applyFilePreviewHeight();
+    if (filePreviewObserver) return;
+    // The preview frame is injected after the page's own scripts run, and Canvas redraws it
+    // on some interactions, so keep watching until we leave the page.
+    // Coalesced: a mutation callback that measures on every change would force a layout on
+    // each one, and Canvas mutates a lot.
+    filePreviewObserver = new MutationObserver(() => {
+        if (!isFilePreviewPage()) { watchFilePreview(); return; }
+        if (filePreviewRaf) return;
+        filePreviewRaf = requestAnimationFrame(() => {
+            filePreviewRaf = null;
+            applyFilePreviewHeight();
+        });
+    });
+    filePreviewObserver.observe(document.documentElement, { childList: true, subtree: true });
+    // Late injections that do not mutate what we observe, plus window resizes.
+    setTimeout(applyFilePreviewHeight, 800);
+    setTimeout(applyFilePreviewHeight, 2500);
+    if (!window.__canvasrefinedPreviewResize) {
+        window.__canvasrefinedPreviewResize = true;
+        window.addEventListener("resize", () => applyFilePreviewHeight());
     }
 }
 
@@ -1979,6 +2101,7 @@ function startExtension() {
     // Watchers start before the async storage callbacks, so a later throw can't block them.
     setupNavigationListener();
     applyHideAssignmentSidebar();
+    watchFilePreview();
     watchSubmissionPageButton();
 
     toggleDarkMode();
@@ -2010,6 +2133,7 @@ function startExtension() {
         ensureBetterSidebar();
         applyHideSidebar();
         watchSequenceFooter();
+        watchFilePreview();
         watchProfileLogoutPageButton();
         watchGradeAnalytics();
         setupPersonalDetailsHiding();
