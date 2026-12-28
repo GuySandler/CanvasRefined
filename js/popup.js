@@ -2228,7 +2228,7 @@ The box at the top of the main popup shows while the current announcement is uns
 - The Report issue tab button opts back in and marks the current one unseen again.
 Demo title/body live in popup.html; bump UPDATE_BOX_ID when they change.
 */
-const UPDATE_BOX_ID = "release-1.2.0";
+const UPDATE_BOX_ID = "release-1.3.0";
 
 function initUpdateBox() {
     const box = document.getElementById("update-box");
