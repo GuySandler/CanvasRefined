@@ -1,4 +1,4 @@
-const syncedSwitches = ['remind', 'tab_icons', 'dark_mode', 'remlogo', 'full_width', 'auto_dark', 'assignments_due', 'gpa_calc', 'gradient_cards', 'disable_color_overlay', 'dashboard_grades', 'dashboard_notes', 'focus_timer', 'breathing', 'daily_quotes', 'quick_links', 'heatmap', 'better_todo', 'todo_celebrations_enabled', 'better_sidebar', 'condensed_cards', 'hide_new_canvas', 'hide_sequence_footer', 'center_cards', 'quiz_safe_mode', 'global_search', 'notes_suppressor', 'grade_analytics', 'hide_personal_details', 'hide_sidebar', 'cr_anim_entrance', 'cr_anim_card_hover', 'cr_anim_list_hover', 'cr_anim_control_lift', 'cr_anim_rainbow_buttons', 'cr_anim_card_zoom', 'cr_anim_sidebar_icon', 'cr_anim_press', 'cr_anim_heatmap_in', 'cr_anim_popup_in', 'cr_anim_stagger'];
+const syncedSwitches = ['remind', 'tab_icons', 'dark_mode', 'remlogo', 'full_width', 'auto_dark', 'assignments_due', 'gpa_calc', 'gradient_cards', 'disable_color_overlay', 'dashboard_grades', 'dashboard_notes', 'focus_timer', 'breathing', 'daily_quotes', 'quick_links', 'heatmap', 'better_todo', 'todo_celebrations_enabled', 'better_sidebar', 'condensed_cards', 'hide_new_canvas', 'hide_sequence_footer', 'center_cards', 'quiz_safe_mode', 'global_search', 'notes_suppressor', 'open_in_new_tabs', 'grade_analytics', 'hide_personal_details', 'hide_sidebar', 'cr_anim_entrance', 'cr_anim_card_hover', 'cr_anim_list_hover', 'cr_anim_control_lift', 'cr_anim_rainbow_buttons', 'cr_anim_card_zoom', 'cr_anim_sidebar_icon', 'cr_anim_press', 'cr_anim_heatmap_in', 'cr_anim_popup_in', 'cr_anim_stagger', 'canvas_mail', 'gs_mail_people'];
 const syncedSubOptions = [
 	"grade_analytics_zones",
 	"hide_course_images",
@@ -18,9 +18,14 @@ const syncedSubOptions = [
 	"equal_height_cards",
 	"gpa_calc_prepend",
 	"gpa_calc_position",
-	"gpa_calc_cumulative",
 	"gpa_calc_weighted",
+	"gpa_calc_ap_bonus",
+	"gpa_calc_honors_bonus",
 	"gpa_calc_show_on_hover",
+	"gs_mail_quick_compose",
+	"anon_fake_mail",
+	"anon_mail_count",
+	"anon_mail_courses",
 	"gpa_calc_align",
 	"focus_timer_position",
 	"focus_timer_preset_1",
@@ -111,6 +116,25 @@ const LANGUAGES = {
     "zh_TW": "中文 (繁體)"
 };
 const LANGUAGE_STORAGE_KEY = "selected_locale";
+
+// js/sync-core.js is loaded just before this file in popup.html. Guard the global anyway
+// so a missing module degrades to plain storage access instead of a ReferenceError.
+const Sync = (() => {
+    if (typeof CRSync !== "undefined" && CRSync) return CRSync;
+    console.error("[Canvas Refined] js/sync-core.js did not load in the popup.");
+    return {
+        isChunkKey: () => false,
+        read: (keys) => keys == null
+            ? chrome.storage.sync.get(null)
+            : chrome.storage.sync.get(Array.isArray(keys) ? keys : [keys]),
+        write: (values) => Promise.resolve(chrome.storage.sync.set(values)).then(
+            () => ({ ok: Object.keys(values), chunks: [], failed: [] }),
+            (e) => ({ ok: [], chunks: [], failed: [{ key: "", error: String(e) }] })),
+        summary: async () => ({ bytes: null, budget: 0, settingKeys: 0, chunked: [], missingMirror: [], notSynced: [] }),
+        upload: async () => ({ uploaded: [], mirrored: [], failed: [], unchanged: [] }),
+        download: async () => ({ restored: [], missing: [], failed: [], replaced: [], extraLocal: [], unchanged: [] }),
+    };
+})();
 let overrideMessages = null;
 
 async function loadOverrideMessages(locale) {
@@ -193,14 +217,14 @@ async function initLanguageSelector() {
         else opt.textContent = getMsg("language_auto") || label;
         sel.appendChild(opt);
     }
-    const stored = await chrome.storage.local.get(LANGUAGE_STORAGE_KEY);
+    const stored = await Sync.read(LANGUAGE_STORAGE_KEY);
     const current = stored[LANGUAGE_STORAGE_KEY] || "auto";
     sel.value = current;
     await loadOverrideMessages(current);
     if (current !== "auto") applyI18nOverride();
     sel.addEventListener("change", async () => {
         const next = sel.value;
-        await chrome.storage.local.set({ [LANGUAGE_STORAGE_KEY]: next });
+        await Sync.write({ [LANGUAGE_STORAGE_KEY]: next });
         await loadOverrideMessages(next);
         applyI18nOverride();
         // also update dynamic celebration labels etc that use getMsg
@@ -222,11 +246,11 @@ const exportCardColorToggles = ["gradient_cards", "disable_color_overlay"];
 const exportCardStyles = ["customCardStyles", "imageSize", "cardRoundness", "imageRoundness", "cardSpacing", "cardWidth", "cardHeight", "cardPadding", "card_grid", "card_grid_columns", "card_grid_rows", "card_grid_column_gap", "card_grid_row_gap", "card_grid_center_rows", "card_grid_flex"];
 const exportLayout = ["full_width", "center_cards", "condensed_cards", "equal_height_cards", "remlogo", "hide_new_canvas", "hide_navbar", "hide_sidebar", "tab_icons"];
 const exportSidebar = ["better_sidebar", "sidebar_scale"];
-const exportTodo = ["better_todo", "todo_hide_feedback", "todo_hide_read", "todo_full_height", "todo_celebrations_enabled", "todo_celebrations", "todo_celebration_amount", "todo_progress_rings", "todo_timeframe", "todo_timeframe_custom_past", "todo_timeframe_custom_future", "todo_hr24", "todo_separate_scrollbar", "todo_alternate_colors", "todo_ignore_card_colors", "todo_remove_icons", "todo_show_scores", "hover_preview", "todo_sections_persist", "todo_hide_filter_notice"];
+const exportTodo = ["better_todo", "todo_hide_feedback", "todo_hide_read", "todo_full_height", "todo_celebrations_enabled", "todo_celebrations", "todo_celebration_amount", "todo_progress_rings", "todo_timeframe", "todo_timeframe_custom_past", "todo_timeframe_custom_future", "todo_hr24", "todo_separate_scrollbar", "todo_alternate_colors", "todo_ignore_card_colors", "todo_remove_icons", "todo_show_scores", "todo_subtasks", "hover_preview", "todo_sections_persist", "todo_hide_filter_notice"];
 // Animations tab: motion is visual, so it travels with themes.
 const exportAnimations = ["cr_anim_entrance", "cr_anim_card_hover", "cr_anim_list_hover", "cr_anim_control_lift", "cr_anim_rainbow_buttons", "cr_anim_card_zoom", "cr_anim_sidebar_icon", "cr_anim_press", "cr_anim_heatmap_in", "cr_anim_popup_in", "cr_anim_stagger"];
 
-const exportGpa = ["gpa_calc", "gpa_calc_prepend", "gpa_calc_cumulative", "gpa_calc_weighted", "gpa_calc_show_on_hover", "gpa_calc_align"];
+const exportGpa = ["gpa_calc", "gpa_calc_prepend", "gpa_calc_weighted", "gpa_calc_ap_bonus", "gpa_calc_honors_bonus", "gpa_calc_show_on_hover", "gpa_calc_align"];
 // Widgets tab: every dashboard widget's layout (toggles, positions, heights, row
 // heights, order, timer presets, quick link sizing). Personal data (quick link items,
 // heatmap course filters) stays out of themes. GPA grade-scale math lives in exportGpa.
@@ -294,7 +318,16 @@ const defaultOptions = {
         "dashboard_notes_position": "top",
         "gpa_calc_position": "cards_end",
         "gpa_calc_align": "left",
+        // Global search "@mail": the person half is the experiment, quick compose its option.
+        "gs_mail_people": false,
+        "gs_mail_quick_compose": false,
         "gpa_calc_show_on_hover": false,
+        // Extra grade points an AP/IB and an Honors course earn in the weighted GPA
+        // (edited in the calculator's advanced "Weighted GPA" section).
+        "gpa_calc_ap_bonus": 1,
+        "gpa_calc_honors_bonus": 0.5,
+        // Latch for the one-time AP/IB + Honors detection pass over course names.
+        "gpa_weights_detected": false,
         "focus_timer": false,
         "focus_timer_position": "cards_end",
         "focus_timer_preset_1": { "h": 0, "m": 15, "s": 0 },
@@ -329,7 +362,14 @@ const defaultOptions = {
         "quick_links_font_size": 12,
         // Quick Links tile icon box size in px.
         "quick_links_icon_size": 36,
+        // Opt-in experiment surfaced in the Experiments tab; off until turned on.
+        "canvas_mail": false,
+        // Use each course's Canvas colour in Canvas Mail; off = monotone.
+        "canvas_mail_course_colors": true,
         "better_todo": true,
+        "todo_streaks": true,
+        // Per-row subtask checklists in the Better Todo list (on by default).
+        "todo_subtasks": true,
         "better_sidebar": false,
         "sidebar_scale": 100,
         "bg_opacity": 65,
@@ -339,12 +379,21 @@ const defaultOptions = {
         "card_transparency": false,
         "card_opacity": 80,
         "card_blur": 8,
+        // Canvas Mail Refined glass knobs: 100% / 0px is the "off" position, so nothing
+        // changes for anyone who never opens the slider.
+        "mail_opacity": 100,
+        "mail_blur": 2,
         "todo_hr24": false,
         "todo_sections_persist": false,
         "todo_hide_filter_notice": false,
         "anon_grade_level": "high",
         "anon_grade_seed": 0,
         "anon_fake_todo": false,
+        // Fake inbox for "hide personal details" (Canvas Mail Refined): generated conversation
+        // count and how many fake courses they are spread over.
+        "anon_fake_mail": false,
+        "anon_mail_count": 12,
+        "anon_mail_courses": 4,
         "anon_fake_completed": 2,
         "anon_progress_enabled": false,
         "anon_progress_done": 12,
@@ -368,7 +417,8 @@ const defaultOptions = {
         "custom_font": { "link": "", "family": "" },
         "custom_font_skip_p": false,
         "hover_preview": true,
-        "full_width": null,
+        // On by default: Canvas caps content width, the fix un-caps it.
+        "full_width": true,
         "remlogo": null,
         "gpa_calc_bounds": {
             "A+": { "cutoff": 97, "gpa": 4.0 },
@@ -406,9 +456,12 @@ const defaultOptions = {
         "cr_anim_heatmap_in": false,
         "cr_anim_popup_in": false,
         "cr_anim_stagger": false,
+        "grade_analytics": true,
         "grade_analytics_zones": false,
         "quiz_safe_mode": false,
         "notes_suppressor": true,
+        "global_search": true,
+        "open_in_new_tabs": false,
         "dark_mode_fix": [],
         "assignment_states": {},
         "tab_icons": false,
@@ -423,7 +476,6 @@ const defaultOptions = {
 		"todo_celebrations": ["confetti"],
 		"todo_celebration_amount": "normal",
         "device_dark": false,
-        "cumulative_gpa": { "name": "Cumulative GPA", "hidden": false, "weight": "dnc", "credits": 999, "gr": 3.21 },
         "card_method_date": false,
         "card_method_dashboard": true,
         "card_limit": 25,
@@ -480,14 +532,6 @@ function scheduleGridPreviewFollowUp() {
         gridPreviewFollowUpTimer = null;
         updateCardGridPreview();
     }, 800);
-}
-
-function displayErrors() {
-    chrome.storage.local.get("errors", storage => {
-        storage["errors"].forEach(e => {
-            document.querySelector("#error_log_output").value += (e + "\n\n");
-        })
-    });
 }
 
 function displayDarkModeFixUrls() {
@@ -868,6 +912,23 @@ function toggleAnonFakeCompletedVisibility(show) {
     if (wrap) wrap.style.display = show ? "flex" : "none";
 }
 
+// Fake-mail counts: 1..30 conversations over 1..8 courses, clamped on entry and in the module.
+function setupAnonMailCountInput(key, initial, max) {
+    const el = document.querySelector("#" + key);
+    if (!el) return;
+    const clamp = (v) => {
+        const n = parseInt(v, 10);
+        if (!Number.isFinite(n)) return max === 30 ? 12 : 4;
+        return Math.max(1, Math.min(max, n));
+    };
+    el.value = clamp(initial);
+    el.addEventListener("change", function () {
+        const v = clamp(this.value);
+        this.value = v;
+        chrome.storage.sync.set({ [key]: v });
+    });
+}
+
 function setupAnonProgressInput(key, initial, isDone) {
     const el = document.querySelector("#" + key);
     if (!el) return;
@@ -896,18 +957,6 @@ function setupAutoDarkInput(initial, time) {
     });
 }
 
-
-function setupCardLimitSlider(initial) {
-    let el = document.querySelector("#card_limit");
-    el.value = initial;
-    document.querySelector("#card_limit_num").textContent = initial;
-    el.addEventListener("change", (e) => {
-        chrome.storage.sync.set({ "custom_cards": {}, "custom_cards_2": {}, "custom_cards_3": {}, "card_limit": parseInt(e.target.value)});
-    });
-    el.addEventListener("input", (e) => {
-        document.querySelector("#card_limit_num").textContent = e.target.value;
-    })
-}
 
 function setupDashboardMethod(initial) {
     const el = document.getElementById("card_method_dashboard");
@@ -1148,14 +1197,85 @@ function updateCardGridPreview() {
 }
 
 function setupCustomBackgroundLink(initial) {
-    let el = document.querySelector("#customBackgroundLink");
+    const el = document.querySelector("#customBackgroundLink");
     el.value = initial || "";
     toggleOpacityOptions();
     el.addEventListener("input", (e) => {
         chrome.storage.sync.set({ "customBackgroundLink": e.target.value });
         renderBackgroundPresetSelection();
         toggleOpacityOptions();
+        // Typing a URL is a clear "use this instead": drop the file so the two cannot
+        // disagree about which image is live.
+        if (e.target.value.trim() !== "") {
+            chrome.storage.local.get(CR_LOCAL_BACKGROUND_KEY, stored => {
+                if (!stored || !stored[CR_LOCAL_BACKGROUND_KEY]) return;
+                chrome.storage.local.remove(CR_LOCAL_BACKGROUND_KEY);
+                document.querySelector("#customBackgroundFileClear").style.display = "none";
+                const status = document.querySelector("#customBackgroundFileStatus");
+                if (status) status.textContent = "";
+                sendFromPopup("updateBackground");
+            });
+        }
     });
+    setupBackgroundFile();
+}
+
+// A file picked from disk replaces the URL for the same slot: the data URL lands in
+// storage.local (see fileToStoredImage) and the URL field is cleared so the UI cannot show
+// two different sources at once.
+const CR_LOCAL_BACKGROUND_KEY = "cr_local_background";
+
+function setupBackgroundFile() {
+    const btn = document.querySelector("#customBackgroundFileBtn");
+    const input = document.querySelector("#customBackgroundFile");
+    const clearBtn = document.querySelector("#customBackgroundFileClear");
+    const status = document.querySelector("#customBackgroundFileStatus");
+    if (!btn || !input) return;
+
+    const refresh = () => {
+        chrome.storage.local.get(CR_LOCAL_BACKGROUND_KEY, stored => {
+            const local = (stored && stored[CR_LOCAL_BACKGROUND_KEY]) || "";
+            if (clearBtn) clearBtn.style.display = local ? "" : "none";
+            if (status) {
+                status.textContent = local
+                    ? (getMsg("using_local_file", "Using this file instead of the URL above ({{SIZE}}).").replace("{{SIZE}}", formatDataUrlSize(local)))
+                    : "";
+            }
+        });
+    };
+
+    btn.addEventListener("click", () => input.click());
+    input.addEventListener("change", async () => {
+        const file = input.files && input.files[0];
+        input.value = "";
+        if (!file) return;
+        try {
+            const { dataUrl, keptOriginal } = await fileToStoredImage(file);
+            await chrome.storage.local.set({ [CR_LOCAL_BACKGROUND_KEY]: dataUrl });
+            // One source at a time: drop the URL so the two can never disagree.
+            const link = document.querySelector("#customBackgroundLink");
+            if (link) link.value = "";
+            chrome.storage.sync.set({ "customBackgroundLink": "" });
+            renderBackgroundPresetSelection();
+            displayAlert(false, keptOriginal
+                ? getMsg("file_saved", "Saved. Canvas tabs update by themselves.")
+                : getMsg("file_saved_shrunk", "Saved (downscaled to keep storage small). Canvas tabs update by themselves."));
+            refresh();
+            sendFromPopup("updateBackground");
+        } catch (e) {
+            displayAlert(true, e && e.message === "too-large"
+                ? getMsg("file_too_large", "That file is too big. Try an image under 12 MB.")
+                : getMsg("file_failed", "That file could not be read."));
+        }
+    });
+    if (clearBtn) {
+        clearBtn.addEventListener("click", async () => {
+            await chrome.storage.local.remove(CR_LOCAL_BACKGROUND_KEY);
+            refresh();
+            sendFromPopup("updateBackground");
+        });
+    }
+    refresh();
 }
 
 // Accepts "#1e2a38", "1e2a38" or "#abc"; anything else means "no colour".
@@ -1311,6 +1431,19 @@ function displayBackgroundPresets() {
     syncCustomBackgroundDailyState(document.querySelector("#customBackgroundDaily")?.checked === true || document.querySelector("#customBackgroundNasaDaily")?.checked === true);
 }
 
+// The @mail person-search experiment only makes sense with the mail revamp, whose compose it
+// uses - so the whole block stays out of the way until Canvas Mail Refined is on.
+function toggleMailExperimentVisibility(mailOn) {
+    const block = document.getElementById("gs_mail_experiment");
+    if (block) block.style.display = mailOn ? "" : "none";
+}
+
+// The counts only matter once "fake mail" is checked.
+function toggleFakeMailCounts(fakeOn) {
+    const counts = document.getElementById("anon_fake_mail_counts");
+    if (counts) counts.style.display = fakeOn ? "flex" : "none";
+}
+
 function toggleBetterSidebarSubOptions(betterSidebarOn) {
     const remlogoEl = document.getElementById("remlogo");
     if (remlogoEl) {
@@ -1338,6 +1471,17 @@ function toggleOpacityOptions() {
     const el = document.getElementById("opacity-options");
     if (el) el.style.display = customBackgroundActive() ? "" : "none";
     toggleCardTransparencyOptions();
+    toggleMailTransparencyOptions();
+}
+
+// The inbox controls sit on this page but belong to a different feature, so they need both
+// switches on: the new inbox (which creates the surface) and a custom background (which
+// there would otherwise be nothing to see through).
+function toggleMailTransparencyOptions() {
+    const row = document.getElementById("mail-transparency-options");
+    if (!row) return;
+    const mailOn = document.querySelector("#canvas_mail #on")?.checked === true;
+    row.style.display = (mailOn && customBackgroundActive()) ? "" : "none";
 }
 
 function toggleCardTransparencyOptions() {
@@ -2084,7 +2228,7 @@ The box at the top of the main popup shows while the current announcement is uns
 - The Report issue tab button opts back in and marks the current one unseen again.
 Demo title/body live in popup.html; bump UPDATE_BOX_ID when they change.
 */
-const UPDATE_BOX_ID = "release-1.2.0";
+const UPDATE_BOX_ID = "release-1.3.0";
 
 function initUpdateBox() {
     const box = document.getElementById("update-box");
@@ -2121,11 +2265,12 @@ async function setup() {
 		checkboxes: [
 			"hide_navbar",
 			"gpa_calc_weighted",
-			"gpa_calc_cumulative",
 			"gpa_calc_show_on_hover",
             "todo_hide_feedback",
             "todo_hide_read",
-			"todo_full_height",
+            "todo_streaks",
+            "todo_subtasks",
+            "todo_full_height",
 			"device_dark",
 			"relative_dues",
 			"card_overdues",
@@ -2147,6 +2292,7 @@ async function setup() {
 			"auto_detect_disabled",
 			"hide_course_images",
 			"anon_fake_todo",
+			"anon_fake_mail",
 			"anon_progress_enabled",
 			"hover_preview",
             "customBackgroundDaily",
@@ -2158,6 +2304,8 @@ async function setup() {
 			"card_grid_center_rows",
 			"card_grid_flex",
 			"grade_analytics_zones",
+			"canvas_mail_course_colors",
+			"gs_mail_quick_compose",
 		],
 		tabs: {
 			"advanced-settings": {
@@ -2183,10 +2331,10 @@ async function setup() {
 				tab: ".import-export",
 			},
 			"report-issue-btn": {
-				setup: displayErrors,
 				tab: ".report-issue-container",
 			},
 			"animations-btn": { setup: null, tab: ".animations-container" },
+			"experiments-btn": { setup: null, tab: ".experiments-container" },
 			"updates-btn": { setup: null, tab: ".updates-container" },
 		},
 		special: [
@@ -2236,10 +2384,17 @@ async function setup() {
                 identifier: "card_blur",
                 setup: (initial) => setupRangeSlider("card_blur", "cardBlurSlider", "cardBlurValue", "cardBlurReset", 8, 30, "px", initial),
             },
-			{
-				identifier: "card_limit",
-				setup: (initial) => setupCardLimitSlider(initial),
-			},
+            // Canvas Mail Refined is a full-screen surface, so it needs its own glass knobs
+            // (shown only with the new inbox and a custom background, see
+            // toggleMailTransparencyOptions).
+            {
+                identifier: "mail_opacity",
+                setup: (initial) => setupRangeSlider("mail_opacity", "mailOpacitySlider", "mailOpacityValue", "mailOpacityReset", 100, 100, "%", initial),
+            },
+            {
+                identifier: "mail_blur",
+                setup: (initial) => setupRangeSlider("mail_blur", "mailBlurSlider", "mailBlurValue", "mailBlurReset", 2, 30, "px", initial),
+            },
 			{
 				identifier: "card_method_dashboard",
 				setup: (initial) => setupDashboardMethod(initial),
@@ -2343,6 +2498,14 @@ async function setup() {
 			{
 				identifier: "anon_fake_completed",
 				setup: (initial) => setupAnonFakeCompleted(initial),
+			},
+			{
+				identifier: "anon_mail_count",
+				setup: (initial) => setupAnonMailCountInput("anon_mail_count", initial, 30),
+			},
+			{
+				identifier: "anon_mail_courses",
+				setup: (initial) => setupAnonMailCountInput("anon_mail_courses", initial, 8),
 			},
 			{
 				identifier: "anon_progress_done",
@@ -2453,6 +2616,10 @@ async function setup() {
                 if (option === "better_sidebar") {
                     toggleBetterSidebarSubOptions(status);
                 }
+                if (option === "canvas_mail") {
+                    toggleMailExperimentVisibility(status);
+                    toggleMailTransparencyOptions();
+                }
                 if (option === "better_todo") {
                     toggleCelebrationsVisibility(status);
                 }
@@ -2475,6 +2642,8 @@ async function setup() {
             });
         });
         toggleBetterSidebarSubOptions(sync["better_sidebar"] === true);
+        toggleMailExperimentVisibility(sync["canvas_mail"] === true);
+        toggleFakeMailCounts(sync["anon_fake_mail"] === true);
         toggleCelebrationsVisibility(sync["better_todo"] === true);
         chrome.storage.sync.get("todo_celebrations_enabled", v => {
             toggleCelebrationOptionsVisibility(v["todo_celebrations_enabled"] !== false);
@@ -2506,6 +2675,9 @@ async function setup() {
                 if (option === "anon_fake_todo") {
                     toggleAnonFakeCompletedVisibility(status);
                 }
+                if (option === "anon_fake_mail") {
+                    toggleFakeMailCounts(status);
+                }
                 syncCustomBackgroundDailyState(document.querySelector("#customBackgroundDaily")?.checked === true || document.querySelector("#customBackgroundNasaDaily")?.checked === true);
                 toggleOpacityOptions();
             });
@@ -2533,7 +2705,7 @@ async function setup() {
 
     document.querySelectorAll(".tab-btn").forEach(btn => {
         btn.addEventListener("click", () => {
-            if (menu.tabs[btn.id].setup !== null) menu.tabs[btn.id].setup();
+            if (menu.tabs[btn.id].setup) menu.tabs[btn.id].setup();
             document.querySelector(".main").style.display = "none";
             document.querySelector(menu.tabs[btn.id].tab).style.display = "block";
             window.scrollTo(0, 0);
@@ -2553,10 +2725,6 @@ async function setup() {
 
     setupFeatureSearch(menu);
 
-    document.querySelector("#inspector-btn").addEventListener("click", async function () {
-        document.querySelector("#inspector-output").textContent = (await sendFromPopup("inspect"))["selectors"];
-    });
-
     document.querySelector("#fix-dm-btn").addEventListener("click", async function () {
         let output = await sendFromPopup("fixdm");
         if (output.path === "canvasrefined-none" || output.path === "canvasrefined-darkmode_off") return;
@@ -2574,6 +2742,24 @@ async function setup() {
         })
     });
 
+    const clearMailCacheBtn = document.querySelector("#clear-mail-cache-btn");
+    if (clearMailCacheBtn) {
+        clearMailCacheBtn.addEventListener("click", async () => {
+            const status = document.querySelector("#clear-mail-cache-status");
+            const say = (msg) => { if (status) status.textContent = msg; };
+            try {
+                const stored = await chrome.storage.local.get(null);
+                const keys = Object.keys(stored || {}).filter((key) => key.startsWith("canvas_mail_cache_v1_"));
+                if (keys.length) await chrome.storage.local.remove(keys);
+                await sendFromPopup("clearCanvasMailCache");
+                updateStorageUsage();
+                say(getMsg("clear_mail_cache_done") || "Canvas Mail Refined cache cleared.");
+            } catch (e) {
+                say(getMsg("clear_mail_cache_failed") || "Could not clear the cache.");
+            }
+        });
+    }
+
     document.querySelector("#rk_btn").addEventListener("click", () => {
         chrome.storage.local.get(null, local => {
             chrome.storage.sync.get(null, sync => {
@@ -2582,16 +2768,170 @@ async function setup() {
         })
     });
 
-    document.querySelector("#storage-reset-btn").addEventListener("click", () => {
-        chrome.storage.sync.set(defaultOptions["sync"]);
-        updateStorageUsage();
-    });
+    // Two clicks rather than a native confirm() (a dialog can close the popup and take the
+    // pending write with it). First click warns, second one clears.
+    let resetArmed = false;
+    const resetBtn = document.querySelector("#storage-reset-btn");
+    if (resetBtn) {
+        resetBtn.addEventListener("click", async () => {
+            const status = document.querySelector("#storage-reset-status");
+            const say = (msg) => { if (status) status.textContent = msg; };
+            if (!resetArmed) {
+                resetArmed = true;
+                resetBtn.classList.add("armed");
+                say(getMsg("report_fix_confirm") || "warning: this will clear a lot of info!");
+                setTimeout(() => { resetArmed = false; resetBtn.classList.remove("armed"); say(""); }, 6000);
+                return;
+            }
+            resetArmed = false;
+            resetBtn.classList.remove("armed");
+            chrome.storage.sync.set(defaultOptions["sync"]);
+            // Starting from defaults means there is no "before the theme" state left to go back to.
+            await clearThemeSnapshot();
+            try { await chrome.storage.local.remove("planner_cache_v1"); } catch (e) { /* nothing cached */ }
+            await sendFromPopup("clearPlannerCache");
+            updateStorageUsage();
+            say(getMsg("report_fix_done") || "Cleared. Refresh Canvas to see the defaults.");
+        });
+    }
 
     // Bumps the fake-data seed; every open Canvas tab re-shuffles without a reload.
     document.querySelector("#anon-reroll-btn").addEventListener("click", () => {
         chrome.storage.sync.set({ "anon_grade_seed": Math.floor(Math.random() * 1000000) });
         displayAlert(false, getMsg("fake_rerolled") || "Fake classes rerolled.");
     });
+
+    // Report tab layout: one-line rows that expand on demand. The open row is remembered so
+    // returning to the tab lands where the user left off.
+    function setupReportAccordion() {
+        const acc = document.querySelector("#report-accordion");
+        if (!acc) return;
+        const items = [...acc.querySelectorAll(".cr-acc-item")];
+        const setOpen = (item, open) => {
+            item.classList.toggle("open", open);
+            const head = item.querySelector(".cr-acc-head");
+            if (head) head.setAttribute("aria-expanded", open ? "true" : "false");
+        };
+        items.forEach(item => {
+            setOpen(item, false);
+            const head = item.querySelector(".cr-acc-head");
+            if (head) head.addEventListener("click", () => {
+                const willOpen = !item.classList.contains("open");
+                items.forEach(other => setOpen(other, false));   // one panel at a time
+                if (willOpen) setOpen(item, true);
+                // Sync numbers are only read while the panel is visible.
+                if (willOpen && item.dataset.acc === "sync") updateSyncPanel();
+                chrome.storage.local.set({ "report_open_section": willOpen ? item.dataset.acc : "" });
+            });
+        });
+        chrome.storage.local.get("report_open_section", stored => {
+            const key = stored && stored["report_open_section"];
+            const match = key ? items.find(i => i.dataset.acc === key) : null;
+            if (!match) return;
+            setOpen(match, true);
+            if (match.dataset.acc === "sync") updateSyncPanel();
+        });
+    }
+
+    // Collapsed rows have to be informative on their own, otherwise hiding them just makes
+    // things harder to find.
+    function refreshReportSummaries() {
+        const streakSummary = document.querySelector("#acc-summary-streak");
+        if (streakSummary) {
+            Sync.read("cr_streak_v1").then(stored => {
+                const restores = stored && stored.cr_streak_v1 && Number.isFinite(stored.cr_streak_v1.restores) ? stored.cr_streak_v1.restores : 0;
+                // The collapsed row only shows a counter once there is a counter to show.
+                streakSummary.textContent = restores > 0
+                    ? (getMsg("report_summary_restores") || "Restored {{COUNT}}x").replace("{{COUNT}}", String(restores))
+                    : "";
+            });
+        }
+        const devSummary = document.querySelector("#acc-summary-dev");
+        if (devSummary) {
+            chrome.storage.sync.get("hide_personal_details", sync => {
+                devSummary.textContent = sync && sync.hide_personal_details === true
+                    ? (getMsg("report_state_on") || "On")
+                    : (getMsg("report_state_off") || "Off");
+            });
+        }
+    }
+
+    setupReportAccordion();
+    refreshReportSummaries();
+    chrome.storage.onChanged.addListener((changes, area) => {
+        if (area !== "sync") return;
+        // A chunked (large) streak history only emits c1:cr_streak_v1:* changes.
+        const streakChanged = !!changes.cr_streak_v1 ||
+            Object.keys(changes).some(key => key.indexOf("c1:cr_streak_v1:") === 0);
+        if (changes.hide_personal_details || streakChanged) refreshReportSummaries();
+    });
+
+    // Streak repair (report tab). Kept as a pure transform so the rule is easy to read: it
+    // marks the most recent past day that broke the chain, one click per break.
+    function restoreLatestBreak(state, todayKey) {
+        if (!state || typeof state.days !== "object" || !state.days) return { error: "empty" };
+        const missed = Object.keys(state.days)
+            .filter(k => /^\d{4}-\d{2}-\d{2}$/.test(k) && k < todayKey && state.days[k] === "missed")
+            .sort()
+            .pop();
+        if (!missed) return { error: "intact" };
+        state.days[missed] = "done";
+        state.restores = (Number.isFinite(state.restores) ? state.restores : 0) + 1;
+        return { date: missed, state };
+    }
+
+    function popupDayKey(d) {
+        return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+    }
+
+    function updateStreakRestoreUsage() {
+        const usage = document.querySelector("#streak-restore-usage");
+        if (!usage) return;
+        Sync.read("cr_streak_v1").then(stored => {
+            const restores = stored && stored.cr_streak_v1 && Number.isFinite(stored.cr_streak_v1.restores) ? stored.cr_streak_v1.restores : 0;
+            // Nothing to say before the first use: an empty line just adds noise.
+            usage.textContent = restores > 0
+                ? (getMsg("streak_restore_usage") || "Restored {{COUNT}} time(s) so far.").replace("{{COUNT}}", String(restores))
+                : "";
+            usage.style.display = restores > 0 ? "" : "none";
+        });
+    }
+
+    const streakRestoreBtn = document.querySelector("#streak-restore-btn");
+    if (streakRestoreBtn) {
+        // Two clicks rather than a native confirm(): a dialog can dismiss the popup and take
+        // the pending storage write with it.
+        let armedFor = "";
+        streakRestoreBtn.addEventListener("click", async () => {
+            const status = document.querySelector("#streak-restore-status");
+            const setStatus = (msg) => { if (status) status.textContent = msg; };
+            const stored = await Sync.read("cr_streak_v1");
+            const current = stored && stored.cr_streak_v1;
+            // Work on a copy: nothing is persisted until the second click.
+            const probe = restoreLatestBreak(current ? JSON.parse(JSON.stringify(current)) : current, popupDayKey(new Date()));
+            if (probe.error === "empty") {
+                armedFor = "";
+                setStatus(getMsg("streak_restore_empty") || "No streak history yet - open Canvas once so tracking can start.");
+                return;
+            }
+            if (probe.error === "intact") {
+                armedFor = "";
+                setStatus(getMsg("streak_restore_intact") || "Nothing to restore - your streak has no missed day.");
+                return;
+            }
+            const pretty = new Date(probe.date + "T12:00:00").toLocaleDateString(undefined, { month: "short", day: "numeric" });
+            if (armedFor !== probe.date) {
+                armedFor = probe.date;
+                setStatus((getMsg("streak_restore_confirm") || "Click Go again to mark {{DATE}} as completed and reconnect the streak.").replace("{{DATE}}", pretty));
+                return;
+            }
+            armedFor = "";
+            await Sync.write({ cr_streak_v1: probe.state });
+            setStatus((getMsg("streak_restored") || "Restored {{DATE}}.").replace("{{DATE}}", pretty));
+            updateStreakRestoreUsage();
+        });
+        updateStreakRestoreUsage();
+    }
 
     // Key must stay in sync with PLANNER_CACHE_KEY in content.js.
     document.querySelector("#planner-cache-clear-btn").addEventListener("click", async () => {
@@ -2634,6 +2974,11 @@ async function setup() {
         set("#storage-usage-sync", syncBytes == null ? getMsg("storage_unknown", "unknown") : formatStorageBytes(syncBytes) + getMsg("storage_quota_100kb", " of 100 KB quota"));
 
         const cacheBytes = await storageBytesInUse(chrome.storage.local, "planner_cache_v1");
+        const storageSummary = document.querySelector("#acc-summary-storage");
+        if (storageSummary) {
+            storageSummary.textContent = (syncBytes == null ? "?" : formatStorageBytes(syncBytes))
+                + " · " + (cacheBytes == null ? getMsg("storage_empty", "empty") : formatStorageBytes(cacheBytes));
+        }
         let cacheText = getMsg("storage_empty", "empty");
         if (cacheBytes) {
             try {
@@ -2662,6 +3007,133 @@ async function setup() {
         } catch (e) { /* estimate unsupported */ }
     }
     updateStorageUsage();
+
+    // ---- Report issue > Sync -------------------------------------------------
+    // "Upload" sets what sync holds to what this device has, "Download" sets this device
+    // to what sync holds. Both go through CRSync, which chunks values that do not fit in
+    // one sync item and turns a full quota into a readable message instead of a throw.
+    const syncStatusEl = document.querySelector("#sync-status");
+    const saySync = (msg) => { if (syncStatusEl) syncStatusEl.textContent = msg || ""; };
+
+    async function updateSyncPanel() {
+        if (!window.CRSync) return null;   // real module only: summary() is meaningless otherwise
+        const usageEl = document.querySelector("#sync-usage");
+        const stateEl = document.querySelector("#sync-state");
+        const summaryEl = document.querySelector("#acc-summary-sync");
+        const noteEl = document.querySelector("#sync-mirror-note");
+        let info = null;
+        try {
+            info = await Sync.summary();
+        } catch (e) {
+            return null;
+        }
+        if (!info) return null;
+        const usedText = info.bytes == null
+            ? getMsg("storage_unknown", "unknown")
+            : formatStorageBytes(info.bytes) + getMsg("storage_quota_100kb", " of 100 KB quota");
+        if (usageEl) usageEl.textContent = usedText;
+        if (stateEl) stateEl.textContent = replaceCountPlaceholder(getMsg("sync_state_count", "{{COUNT}} settings"), info.settingKeys);
+        if (summaryEl) summaryEl.textContent = info.bytes == null ? "" : formatStorageBytes(info.bytes);
+        if (noteEl) {
+            const bits = [];
+            const chunked = info.chunked.filter(c => c.chunks > 1);
+            if (chunked.length) {
+                bits.push(fillPlaceholders(
+                    getMsg("sync_chunked", "Split across several items to fit sync's 8 KB limit: {{KEYS}}"),
+                    { KEYS: chunked.map(c => c.key + " (" + c.chunks + ")").join(", ") }
+                ));
+            }
+            if (info.missingMirror.length) {
+                bits.push(fillPlaceholders(
+                    getMsg("sync_mirror_missing", "Not uploaded yet: {{KEYS}}"),
+                    { KEYS: info.missingMirror.join(", ") }
+                ));
+            }
+            // The background records mirror failures here (usually a full quota); without
+            // this line the only signal is a console warning.
+            try {
+                const lastError = await chrome.storage.local.get("cr_sync_last_error");
+                const failed = lastError && lastError.cr_sync_last_error && lastError.cr_sync_last_error.failed;
+                if (failed && failed.length) {
+                    bits.push(fillPlaceholders(
+                        getMsg("sync_mirror_failed", "The last backup upload failed for: {{KEYS}}"),
+                        { KEYS: failed.map(f => f.key).join(", ") }
+                    ));
+                }
+            } catch (e) { /* nothing recorded */ }
+            noteEl.textContent = bits.join(" ");
+            // The divider exists to separate the buttons from these details; with nothing
+            // to show it would just be a stray line at the bottom of the panel.
+            const divider = document.querySelector("#sync-detail-divider");
+            if (divider) divider.style.display = bits.length ? "" : "none";
+        }
+        return info;
+    }
+
+    const syncUploadBtn = document.querySelector("#sync-upload-btn");
+    if (syncUploadBtn && window.CRSync) {
+        let busy = false;
+        syncUploadBtn.addEventListener("click", async () => {
+            if (busy) return;
+            busy = true;
+            saySync(getMsg("sync_working", "Working…"));
+            try {
+                const report = await Sync.upload();
+                const written = report.uploaded.length + report.mirrored.length;
+                let text = replaceCountPlaceholder(getMsg("sync_upload_done", "Uploaded {{COUNT}} item(s) to Chrome sync."), written);
+                if (report.failed.length) {
+                    text += " " + replaceCountPlaceholder(getMsg("sync_failed_count", "{{COUNT}} could not be written - sync storage is full or busy."), report.failed.length);
+                }
+                saySync(text);
+            } catch (e) {
+                saySync(getMsg("sync_failed", "Sync failed. Try again in a minute."));
+            }
+            busy = false;
+            updateSyncPanel();
+            updateStorageUsage();
+        });
+    }
+
+    const syncDownloadBtn = document.querySelector("#sync-download-btn");
+    if (syncDownloadBtn && window.CRSync) {
+        // Two clicks rather than a native confirm(): a dialog would close the popup and
+        // take the pending storage write with it.
+        let armed = false;
+        let disarmTimer = null;
+        const disarm = () => {
+            armed = false;
+            clearTimeout(disarmTimer);
+            syncDownloadBtn.classList.remove("armed");
+        };
+        syncDownloadBtn.addEventListener("click", async () => {
+            if (!armed) {
+                armed = true;
+                syncDownloadBtn.classList.add("armed");
+                saySync(getMsg("sync_download_confirm", "Click Download again to replace this device's saved themes and custom CSS with the synced copy."));
+                clearTimeout(disarmTimer);
+                disarmTimer = setTimeout(() => { disarm(); saySync(""); }, 6000);
+                return;
+            }
+            disarm();
+            saySync(getMsg("sync_working", "Working…"));
+            try {
+                const report = await Sync.download();
+                let text = replaceCountPlaceholder(getMsg("sync_download_done", "Restored {{COUNT}} item(s) from Chrome sync."), report.restored.length);
+                if (report.missing.length) {
+                    text += " " + fillPlaceholders(getMsg("sync_download_missing", "Nothing in sync yet for: {{KEYS}}"), { KEYS: report.missing.join(", ") });
+                }
+                if (report.failed.length) {
+                    text += " " + replaceCountPlaceholder(getMsg("sync_failed_count", "{{COUNT}} could not be written - sync storage is full or busy."), report.failed.length);
+                }
+                saySync(text);
+            } catch (e) {
+                saySync(getMsg("sync_failed", "Sync failed. Try again in a minute."));
+            }
+            updateSyncPanel();
+        });
+    }
+
+    updateSyncPanel();
 
     const domainListEl = document.querySelector("#custom-domain-list");
     const addDomainBtn = document.querySelector("#add-domain-btn");
@@ -3038,14 +3510,20 @@ async function getExport(storage, options) {
                 final["custom_cards"] = arr;
                 break;
             }
-            case "card_colors":
+            case "card_colors": {
                 final["card_colors"] = [];
                 try {
                     final["card_colors"] = await sendFromPopup("getcolors");
                 } catch (e) {
                     console.log(e);
                 }
+                // No Canvas tab answered: fall back to the cached per-course colours, so an
+                // export (and the theme snapshot's own palette) still carries real colours.
+                if ((!Array.isArray(final["card_colors"]) || final["card_colors"].length === 0) && storage && storage["custom_cards_3"]) {
+                    final["card_colors"] = Object.values(themeColorMap(storage["custom_cards_3"]));
+                }
                 break;
+            }
 			case "custom_styles":
 				final["custom_styles"] = storage["custom_styles"];
 				break;
@@ -3216,8 +3694,10 @@ function saveCurrentTheme() {
 				"sidebar_blur": current["sidebar_blur"],
             }
             const now = new Date();
-            local["saved_themes"][now.getTime()] = trimmed;
-            chrome.storage.local.set({ "saved_themes": local["saved_themes"] }).then(() => {
+            // Nothing seeds saved_themes any more, so the first save starts from nothing.
+            const saved = local["saved_themes"] || {};
+            saved[now.getTime()] = trimmed;
+            chrome.storage.local.set({ "saved_themes": saved }).then(() => {
                 displaySavedThemes();
             });
         });        
@@ -3340,7 +3820,7 @@ function displaySavedThemes() {
     chrome.storage.local.get("saved_themes", local => {
         const target = document.getElementById("saved-themes");
         target.textContent = "";
-        Object.keys(local["saved_themes"]).forEach((key, index) => {
+        Object.keys(local["saved_themes"] || {}).forEach((key, index) => {
             const created = new Date(parseInt(key));
             let btn = makeElement("div", target, { "className": "saved-theme" });
             let title = makeElement("p", btn, { "className": "theme-button-title", "textContent": (getMsg("theme_number") || "Theme {{NUM}}").replace("{{NUM}}", index + 1)});
@@ -3352,8 +3832,9 @@ function displaySavedThemes() {
             });
             remove.addEventListener("click", () => {
                 chrome.storage.local.get("saved_themes", local => {
-                    delete local["saved_themes"][key];
-                    chrome.storage.local.set({ "saved_themes": local["saved_themes"] }).then(() => {
+                    const themes = local["saved_themes"] || {};
+                    delete themes[key];
+                    chrome.storage.local.set({ "saved_themes": themes }).then(() => {
                         btn.remove();
                     })
                 })
@@ -3390,6 +3871,34 @@ function themeCardImageMap(cards) {
     return map;
 }
 
+/*
+The colours to put back for a snapshot: { courseId: "#rrggbb" }, taken from the cached
+per-course colours Canvas reported. Restoring this map (instead of the exported palette
+array, which is spread over the cards by position) is what makes a revert land the right
+colour on the right course even after cards were hidden, added or reordered.
+*/
+function themeColorMap(cardColors) {
+    const map = {};
+    Object.keys(cardColors || {}).forEach(id => {
+        const entry = cardColors[id];
+        const hex = entry && typeof entry.color === "string" ? entry.color.trim() : "";
+        if (!hex) return;
+        map[id] = hex.startsWith("#") ? hex : "#" + hex;
+    });
+    return map;
+}
+
+// { courseId: "rrggbb" | "#rrggbb" } → { courseId: "#rrggbb" } (the flat map form).
+function normalizeColorMap(map) {
+    const out = {};
+    Object.keys(map || {}).forEach(id => {
+        const hex = typeof map[id] === "string" ? map[id].trim() : "";
+        if (!hex) return;
+        out[id] = hex.startsWith("#") ? hex : "#" + hex;
+    });
+    return out;
+}
+
 // Snapshot taken immediately before a theme is applied so "Revert theme changes" can
 // put every value the theme changes back - including the card images and card colors,
 // which used to survive a revert.
@@ -3403,16 +3912,67 @@ async function captureThemeSnapshot() {
     // getExport flattens cards into an image list (and drops empty ones), so keep the
     // per-course mapping too: that is the only way to restore which card had which image.
     snapshot["custom_cards"] = themeCardImageMap(sync["custom_cards"]);
-    // Colors as the extension cached them; restores the todo list / rings even when no
-    // Canvas tab is open to apply the palette.
-    snapshot["__cardColors"] = sync["custom_cards_3"] || null;
+
+    /*
+    Colours, per course. Two sources, because either one on its own can be incomplete:
+    - the cached colours Canvas reported (custom_cards_3) - always available, but only
+      filled when tab icons / Better Todo / Better Sidebar are on, and only for cards the
+      extension had seen;
+    - Canvas' own /users/self/colors, via the content script - complete, but needs a tab.
+    The live answer wins; the cache fills in whatever it does not cover.
+    */
+    const cachedCards = sync["custom_cards_3"] || {};
+    const colorMap = {};
+    Object.keys(cachedCards).forEach(id => {
+        const hex = cachedCards[id] && cachedCards[id].color;
+        if (hex) colorMap[id] = hex;
+    });
+    try {
+        const live = await sendFromPopup("getcolorsmap");
+        Object.keys(live || {}).forEach(id => {
+            if (live[id]) colorMap[id] = live[id];
+        });
+    } catch (e) {
+        console.log("could not read the live card colours", e);
+    }
+    // Restoring this object also repairs the cache the extension's own UI reads.
+    const restoredCards = { ...cachedCards };
+    Object.keys(colorMap).forEach(id => {
+        restoredCards[id] = { ...(restoredCards[id] || {}), color: colorMap[id] };
+    });
+    snapshot["__cardColors"] = Object.keys(restoredCards).length ? restoredCards : null;
+    snapshot["__colorMap"] = colorMap;
+
     snapshot["__snapshotVersion"] = THEME_SNAPSHOT_VERSION;
     return snapshot;
 }
 
-async function rememberThemeSnapshot() {
+/*
+Snapshots the state a "Revert" should return to.
+
+Two rules, both learned from the same complaint ("revert went one step back instead of
+back to where I started"):
+
+- Theme buttons do not re-snapshot on every click, so hopping through several themes and
+  then pressing Revert undoes the whole round, not just the last one.
+- An import starts a new round, and so does a theme applied *after* an import. Otherwise
+  "import a theme, try another one, Revert" put back the state from before the import
+  instead of the imported theme the user wanted back.
+
+`source` is "theme" (premade/saved theme buttons) or "import" (the import box).
+*/
+async function rememberThemeSnapshot(source) {
     try {
+        const existing = await chrome.storage.local.get("previous_theme");
+        const previous = existing && existing["previous_theme"];
+        const sameRound = previous
+            && previous["__source"] === "theme"
+            && (source === "theme" || source === undefined);
+        if (sameRound) return;
         const snapshot = await captureThemeSnapshot();
+        // Recorded on the snapshot itself so the round can be recognised later. It is not a
+        // setting: importTheme ignores unknown keys.
+        snapshot["__source"] = source === "import" ? "import" : "theme";
         await chrome.storage.local.set({ "previous_theme": snapshot });
     } catch (e) {
         console.log("could not snapshot theme state", e);
@@ -3436,7 +3996,7 @@ function queueThemeWork(work) {
 // Snapshot, then apply - always in that order, one theme at a time.
 function applyThemeWithSnapshot(theme) {
     return queueThemeWork(async () => {
-        await rememberThemeSnapshot();
+        await rememberThemeSnapshot("theme");
         await importTheme(theme);
     });
 }
@@ -3450,19 +4010,30 @@ async function importTheme(theme) {
         const final = {};
         let localFinal = null;
         if (theme["__cardColors"] && typeof theme["__cardColors"] === "object") {
-            // Only a snapshot has this: restore the cached colors and repaint Canvas below.
+            // Only a snapshot has this: restore the cached colors so the extension's own UI
+            // picks them up again.
             final["custom_cards_3"] = theme["__cardColors"];
+            // Colours go back on the dashboard course by course, from the map the snapshot
+            // recorded (older snapshots only carry the cached cards).
+            const exactColors = (theme["__colorMap"] && typeof theme["__colorMap"] === "object")
+                ? normalizeColorMap(theme["__colorMap"])
+                : themeColorMap(theme["__cardColors"]);
+            if (Object.keys(exactColors).length > 0) sendFromPopup("setcolors", exactColors);
         }
         Object.keys(theme).forEach(key => {
             switch (key) {
                 case "__snapshotVersion":
                 case "__cardColors":
+                case "__colorMap":
+                case "__source":
                     break;
                 case "dark_preset":
                     changeToPresetCSS(null, theme["dark_preset"]);
                     break;
                 case "card_colors":
-                    if (Array.isArray(theme["card_colors"]) && theme["card_colors"].length > 0) {
+                    // A snapshot carries __cardColors (handled above, exactly per course);
+                    // only a real theme needs its palette spread over the cards.
+                    if (!theme["__cardColors"] && Array.isArray(theme["card_colors"]) && theme["card_colors"].length > 0) {
                         sendFromPopup("setcolors", theme["card_colors"]);
                     }
                     break;
@@ -3536,8 +4107,9 @@ function applyThemeCardImages(cards, themeCards) {
     return next;
 }
 
-// "Revert theme changes": puts back the state captured right before the last applied
-// theme, then forgets it so a second click cannot undo older manual tweaks.
+// "Revert theme changes": puts back the state captured at the start of the current round -
+// before the first theme of a run of theme-hopping, or the state an import started from -
+// then forgets it so a second click cannot undo older manual tweaks.
 // silent: report through the import box's status line instead of the global alert.
 async function revertThemeChanges(opts = {}) {
     const silent = opts.silent === true;
@@ -3564,7 +4136,7 @@ async function revertThemeChanges(opts = {}) {
 // Pasting used to import on every keystroke. Now a paste just sits in the box until
 // "Import" overwrites the current settings with the ones the theme carries (and clears
 // the text); "Revert" puts the pre-import settings back.
-const THEME_IGNORED_KEYS = ["__snapshotVersion", "__cardColors"];
+const THEME_IGNORED_KEYS = ["__snapshotVersion", "__cardColors", "__colorMap", "__source"];
 
 // Keys an export/theme may legitimately contain. Anything else is ignored, so a stray
 // paste cannot litter sync storage with arbitrary keys.
@@ -3633,7 +4205,7 @@ function setupThemeImport() {
         setStatus(getMsg("import_working", "Importing…"));
         try {
             const ok = await queueThemeWork(async () => {
-                await rememberThemeSnapshot();
+                await rememberThemeSnapshot("import");
                 return importTheme(parsed.theme);
             });
             if (!ok) {
@@ -3786,6 +4358,61 @@ async function displayAdvancedCards() {
 
 const CARD_EYE_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="icon icon-tabler icons-tabler-outline icon-tabler-eye"><path stroke="none" d="M0 0h24v24H0z" fill="none" /><path d="M10 12a2 2 0 1 0 4 0a2 2 0 0 0 -4 0" /><path d="M21 12c-2.4 4 -5.4 6 -9 6c-3.6 0 -6.6 -2 -9 -6c2.4 -4 5.4 -6 9 -6c3.6 0 6.6 2 9 6" /></svg>';
 
+/*
+"Choose file" support for card images and the page background. Files cannot be referenced by
+path from the page, so they are stored as data URLs in storage.local (sync's 8KB per-item
+quota would reject anything bigger than a thumbnail). Animated GIFs are stored untouched -
+re-encoding them through a canvas would flatten the animation - while still images are
+downscaled to keep the extension's local storage reasonable.
+*/
+const CR_LOCAL_IMAGE_MAX_BYTES = 12 * 1024 * 1024;   // hard stop, even though local is unlimited
+const CR_LOCAL_IMAGE_MAX_DIM = 1400;
+
+function readFileAsDataUrl(file) {
+    return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ""));
+        reader.onerror = () => reject(reader.error || new Error("read failed"));
+        reader.readAsDataURL(file);
+    });
+}
+
+function loadImageElement(src) {
+    return new Promise((resolve, reject) => {
+        const img = new Image();
+        img.onload = () => resolve(img);
+        img.onerror = () => reject(new Error("decode failed"));
+        img.src = src;
+    });
+}
+
+async function fileToStoredImage(file) {
+    const raw = await readFileAsDataUrl(file);
+    if (raw.length > CR_LOCAL_IMAGE_MAX_BYTES) throw new Error("too-large");
+    // Animation must survive: only plain still images are re-encoded.
+    if (/^image\/gif$/i.test(file.type)) return { dataUrl: raw, keptOriginal: true };
+    try {
+        const img = await loadImageElement(raw);
+        const scale = Math.min(1, CR_LOCAL_IMAGE_MAX_DIM / Math.max(img.width, img.height));
+        if (scale >= 1 && raw.length < 400 * 1024) return { dataUrl: raw, keptOriginal: true };
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(img.width * scale));
+        canvas.height = Math.max(1, Math.round(img.height * scale));
+        canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+        const webp = canvas.toDataURL("image/webp", 0.86);
+        return webp && webp.length < raw.length
+            ? { dataUrl: webp, keptOriginal: false }
+            : { dataUrl: raw, keptOriginal: true };
+    } catch (e) {
+        return { dataUrl: raw, keptOriginal: true };   // undecodable here: store as-is
+    }
+}
+
+function formatDataUrlSize(dataUrl) {
+    const bytes = Math.round((dataUrl.length - (dataUrl.indexOf(",") + 1)) * 0.75);
+    return formatStorageBytes(bytes);
+}
+
 function createCourseButton(courseId, courseData) {
 	const button = document.createElement("button");
 	button.className = "course-card-button";
@@ -3854,9 +4481,21 @@ function showCardEditMenu(courseId, courseData) {
         </div>
         
         <div class="card-edit-section">
-            <label class="card-edit-label">Card Image URL</label>
-            <input type="text" class="card-input" id="card-image-input" 
+            <label class="card-edit-label">Card Image</label>
+            <input type="text" class="card-input" id="card-image-input"
                    value="${courseData.img || ""}" placeholder="Enter image URL or 'none'">
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px;">
+                <button type="button" class="customization-button" id="card-image-file-btn" data-i18n="choose_file">Choose file…</button>
+                <button type="button" class="customization-button" id="card-image-file-clear" style="display:none;" data-i18n="remove_file">Remove file</button>
+                <input type="file" id="card-image-file" accept="image/*" style="display:none;">
+            </div>
+            <p class="sub-text" id="card-image-file-status" style="margin:6px 0 0;"></p>
+            <!-- Built after init, so the text comes from getMsg() directly: a data-i18n
+                 attribute here would never be applied (no re-run of the i18n pass). -->
+            <p class="cr-note cr-note-warn" style="margin:8px 0 0;">
+                <span class="cr-note-icon"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 9v4"/><path d="M10.363 3.591 2.257 17.5A1.5 1.5 0 0 0 3.543 20h16.914a1.5 1.5 0 0 0 1.286-2.5L13.637 3.59a1.5 1.5 0 0 0-2.574 0Z"/><path d="M12 16h.01"/></svg></span>
+                <span>${getMsg("local_file_not_synced", "Warning: Images from your files can not be synced between devices")}</span>
+            </p>
             <div class="card-image-preview" id="card-image-preview"></div>
         </div>
         
@@ -3892,26 +4531,92 @@ function showCardEditMenu(courseId, courseData) {
 		.getElementById("reset-card-btn")
 		.addEventListener("click", () => resetCardToDefault(courseId));
 
-	updateImagePreview();
+	setupCardImageFile(courseId);
 	document
 		.getElementById("card-image-input")
 		.addEventListener("input", updateImagePreview);
 }
 
+// Local file for this card: stored in storage.local under its course id, which the content
+// script prefers over the URL field. "Remove file" only drops the file, not the URL.
+const CR_LOCAL_CARD_IMAGES_KEY = "cr_local_images";
+
+function setupCardImageFile(courseId) {
+	const fileBtn = document.getElementById("card-image-file-btn");
+	const fileInput = document.getElementById("card-image-file");
+	const clearBtn = document.getElementById("card-image-file-clear");
+	if (!fileBtn || !fileInput) return;
+
+	const refresh = () => {
+		chrome.storage.local.get(CR_LOCAL_CARD_IMAGES_KEY, stored => {
+			const images = (stored && stored[CR_LOCAL_CARD_IMAGES_KEY]) || {};
+			const local = images[String(courseId)] || "";
+			const status = document.getElementById("card-image-file-status");
+			if (clearBtn) clearBtn.style.display = local ? "" : "none";
+			if (status) {
+				status.textContent = local
+					? (getMsg("using_local_file", "Using this file instead of the URL above ({{SIZE}}).").replace("{{SIZE}}", formatDataUrlSize(local)))
+					: "";
+			}
+			updateImagePreview();
+		});
+	};
+
+	fileBtn.addEventListener("click", () => fileInput.click());
+	fileInput.addEventListener("change", async () => {
+		const file = fileInput.files && fileInput.files[0];
+		fileInput.value = "";
+		if (!file) return;
+		try {
+			const { dataUrl, keptOriginal } = await fileToStoredImage(file);
+			const stored = await chrome.storage.local.get(CR_LOCAL_CARD_IMAGES_KEY);
+			const images = { ...((stored && stored[CR_LOCAL_CARD_IMAGES_KEY]) || {}) };
+			images[String(courseId)] = dataUrl;
+			await chrome.storage.local.set({ [CR_LOCAL_CARD_IMAGES_KEY]: images });
+			displayAlert(false, keptOriginal
+				? getMsg("file_saved", "Saved. Canvas tabs update by themselves.")
+				: getMsg("file_saved_shrunk", "Saved (downscaled to keep storage small). Canvas tabs update by themselves."));
+			refresh();
+			document.querySelector(".course-card-button.active")?.classList.add("customized");
+		} catch (e) {
+			displayAlert(true, e && e.message === "too-large"
+				? getMsg("file_too_large", "That file is too big. Try an image under 12 MB.")
+				: getMsg("file_failed", "That file could not be read."));
+		}
+	});
+	if (clearBtn) {
+		clearBtn.addEventListener("click", async () => {
+			const stored = await chrome.storage.local.get(CR_LOCAL_CARD_IMAGES_KEY);
+			const images = { ...((stored && stored[CR_LOCAL_CARD_IMAGES_KEY]) || {}) };
+			delete images[String(courseId)];
+			await chrome.storage.local.set({ [CR_LOCAL_CARD_IMAGES_KEY]: images });
+			refresh();
+		});
+	}
+	refresh();
+}
+
 function updateImagePreview() {
 	const imageInput = document.getElementById("card-image-input");
 	const preview = document.getElementById("card-image-preview");
+	if (!imageInput || !preview) return;
 
-	if (imageInput && preview) {
-		const imageUrl = imageInput.value;
-		if (imageUrl && imageUrl !== "none" && imageUrl.trim() !== "") {
-			preview.style.backgroundImage = `url(${imageUrl})`;
+	const imageUrl = imageInput.value;
+	const paint = (url) => {
+		if (url && url !== "none" && String(url).trim() !== "") {
+			preview.style.backgroundImage = `url("${url}")`;
 			preview.style.display = "block";
 		} else {
 			preview.style.backgroundImage = "none";
 			preview.style.display = "none";
 		}
-	}
+	};
+	const courseId = document.querySelector(".course-card-button.active")?.dataset.courseId;
+	if (!courseId) { paint(imageUrl); return; }
+	chrome.storage.local.get(CR_LOCAL_CARD_IMAGES_KEY, stored => {
+		const images = (stored && stored[CR_LOCAL_CARD_IMAGES_KEY]) || {};
+		paint(images[String(courseId)] || imageUrl);
+	});
 }
 
 // Warn about a broken image link without touching the rest of the card's settings.

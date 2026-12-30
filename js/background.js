@@ -1,12 +1,26 @@
-chrome.runtime.onInstalled.addListener(function () {
+// Chrome's MV3 background loads only "service_worker"; the manifest's "scripts" array is
+// the Firefox path, which loads this file for us. Pull it in when it is missing.
+if (typeof CRSync === "undefined" && typeof importScripts === "function") {
+    try { importScripts("/js/sync-core.js"); } catch (e) { /* already loaded */ }
+}
+
+chrome.runtime.onInstalled.addListener(function (details) {
+    // An update can change what a cache holds (new fields, new shapes, a fixed parser), and
+    // stale entries have no expiry to save them. Drop every cache this extension owns and
+    // let the systems that build them refill: the ones in the worker are refetched here,
+    // the ones in the page are re-requested from the tabs that are already open.
+    if (details && details.reason === "update") {
+        refreshAllCaches().catch(() => { /* never block the install path */ });
+    }
 
     let default_options = {
         "local": {
             "previous_colors": null,
             "previous_theme": null,
             "errors": [],
-            "saved_themes": {},
-            "liked_themes": [],
+            // saved_themes / liked_themes are deliberately not seeded: an empty default
+            // written on a new device would be mirrored into sync and overwrite the
+            // collection another device already put there.
         },
         "sync": {
             "dark_preset": {
@@ -72,6 +86,9 @@ chrome.runtime.onInstalled.addListener(function () {
             "quick_links_font_size": 12,
             "quick_links_icon_size": 36,
             "better_todo": true,
+            "todo_streaks": true,
+            // Per-row subtask checklists in the Better Todo list (on by default).
+            "todo_subtasks": true,
             "todo_hr24": false,
 			"todo_separate_scrollbar": false,
             "better_sidebar": false,
@@ -87,7 +104,8 @@ chrome.runtime.onInstalled.addListener(function () {
             "num_todo_items": 10,
             "custom_font": { "link": "", "family": "" },
             "hover_preview": true,
-            "full_width": null,
+            // On by default: Canvas caps content width, the fix un-caps it.
+            "full_width": true,
             "remlogo": null,
             "gpa_calc_bounds": {
                 "A+": { "cutoff": 97, "gpa": 4.0 },
@@ -109,6 +127,7 @@ chrome.runtime.onInstalled.addListener(function () {
             "equal_height_cards": false,
             "hide_new_canvas": true,
             "hide_sequence_footer": false,
+            "open_in_new_tabs": false,
             "hide_navbar": false,
             "hide_sidebar": false,
             "cr_anim_entrance": false,
@@ -123,6 +142,8 @@ chrome.runtime.onInstalled.addListener(function () {
             "cr_anim_popup_in": false,
             "cr_anim_stagger": false,
             "quiz_safe_mode": false,
+            // Suppresses Canvas' "add to student notes" nudges.
+            "notes_suppressor": true,
             "dark_mode_fix": [],
             "assignment_states": {},
             "tab_icons": false,
@@ -138,7 +159,6 @@ chrome.runtime.onInstalled.addListener(function () {
             "todo_show_scores": false,
             "custom_font_skip_p": false,
             "device_dark": false,
-            "cumulative_gpa": { "name": "Cumulative GPA", "hidden": false, "weight": "dnc", "credits": 999, "gr": 3.21 },
             "card_method_date": false,
             "card_method_dashboard": true,
             "card_limit": 25,
@@ -148,9 +168,21 @@ chrome.runtime.onInstalled.addListener(function () {
             "multi_remind": false,
             "id": "",
             "new_browser": null,
-            "gpa_calc_cumulative": false,
             "gpa_calc_weighted": true,
+            // Extra grade points an AP/IB and an Honors course earn in the weighted GPA.
+            "gpa_calc_ap_bonus": 1,
+            "gpa_calc_honors_bonus": 0.5,
+            "gpa_advanced": false,
             "gpa_calc_show_on_hover": false,
+            // Global search "@mail": person search (experiment) and its quick-compose option.
+            "gs_mail_people": false,
+            "gs_mail_quick_compose": false,
+            // Fake inbox for "hide personal details" (Canvas Mail Refined).
+            "anon_fake_mail": false,
+            "anon_mail_count": 12,
+            "anon_mail_courses": 4,
+            // Latch for the one-time AP/IB + Honors detection pass over course names.
+            "gpa_weights_detected": false,
             "custom_styles": "",
             "imageSize": 100,
             "cardRoundness": 5,
@@ -171,7 +203,13 @@ chrome.runtime.onInstalled.addListener(function () {
             "sidebar_opacity": 100,
             "bg_blur": 8,
             "sidebar_blur": 0,
-            "global_search": false,
+            "card_opacity": 80,
+            "card_blur": 8,
+            // Canvas Mail Refined glass knobs (Styles page > Inbox opacity / blur).
+            // 100% / 0px is the off position: nothing changes unless the sliders move.
+            "mail_opacity": 100,
+            "mail_blur": 2,
+            "global_search": true,
             "grade_analytics": true,
             "grade_analytics_zones": false,
         }
@@ -219,9 +257,161 @@ chrome.runtime.onInstalled.addListener(function () {
                     }
                 });
             }
+
+            // Settings start syncing as soon as this version is installed: data that used
+            // to be local-only (streak history, subtasks, custom CSS, saved themes, the
+            // per-course final-grade settings) is pushed to chrome.storage.sync once, then
+            // read from there.
+            syncAfterInstall({ prefixes: true });
         });
     });
 });
+
+// One-shot upload after install/update. Mirrored keys (saved_themes, custom_styles) keep
+// whatever sync already holds, so a second device does not overwrite the first. Promoted
+// keys have no local copy once synced, so a local one that exists is newest and wins.
+async function syncAfterInstall(options) {
+    try {
+        // Reading all of local storage is only cheap enough for the install-time pass.
+        const report = await CRSync.migrate({ prefixes: !!(options && options.prefixes) });
+        // A brand new device has empty local slots: fill them from sync so themes and
+        // custom CSS arrive without pressing "Download from sync".
+        const adopted = await CRSync.adopt();
+        if (report.uploaded.length || report.failed.length || adopted.length) {
+            await chrome.storage.sync.set({ cr_sync_last_auto: Date.now() });
+            console.log("Canvas Refined: auto-synced", report, { adopted });
+        }
+        // Only record the schema once a run finished, so a failed one is retried.
+        if (options && options.markSchema) {
+            await chrome.storage.local.set({ cr_sync_schema: CR_SYNC_SCHEMA });
+        }
+        return report;
+    } catch (e) {
+        console.warn("Canvas Refined: auto-sync failed", e);
+        return null;
+    }
+}
+
+// saved_themes / custom_styles stay in storage.local (sync's 8 KB per-item cap and the
+// write-rate limit make them a poor fit for live writes) but are mirrored up to sync on a
+// delay so another device can pull them. Debounced: the CSS box saves on every keystroke.
+const MIRROR_DELAY_MS = 4000;
+let mirrorTimer = null;
+let mirrorPending = {};
+
+function queueMirror(key, value) {
+    if (CRSync.MIRRORED.indexOf(key) === -1) return;
+    if (value === undefined) return;
+    mirrorPending[key] = value;
+    clearTimeout(mirrorTimer);
+    mirrorTimer = setTimeout(flushMirror, MIRROR_DELAY_MS);
+}
+
+async function flushMirror() {
+    mirrorTimer = null;
+    const batch = mirrorPending;
+    mirrorPending = {};
+    if (!Object.keys(batch).length) return;
+    try {
+        const result = await CRSync.write(batch);
+        if (result.failed.length) {
+            // Most likely the 100 KB sync budget. Keep the local copy and say so in the
+            // Report issue > Sync panel instead of retrying in a loop.
+            chrome.storage.local.set({ cr_sync_last_error: { at: Date.now(), failed: result.failed } });
+            console.warn("Canvas Refined: sync mirror failed", result.failed);
+        } else {
+            chrome.storage.local.remove("cr_sync_last_error");
+            chrome.storage.sync.set({ cr_sync_last_mirror: Date.now() });
+        }
+    } catch (e) {
+        console.warn("Canvas Refined: sync mirror failed", e);
+    }
+}
+
+chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== "local") return;
+    Object.keys(changes).forEach(key => queueMirror(key, changes[key].newValue));
+});
+
+// A startup pass catches the cases onInstalled cannot: the worker was asleep, the
+// browser was offline at update time, or a chunk write previously failed on quota.
+chrome.runtime.onStartup.addListener(() => { syncAfterInstall(); });
+
+// onInstalled only fires when the version number changes, so the migration is also gated
+// on a schema flag written after a successful run: the first time the worker starts with
+// sync-capable code on a device it uploads local leftovers once, then never again.
+const CR_SYNC_SCHEMA = 2;
+chrome.storage.local.get("cr_sync_schema").then(stored => {
+    if (stored && stored.cr_sync_schema === CR_SYNC_SCHEMA) return undefined;
+    return syncAfterInstall({ prefixes: true, markSchema: true });
+}).catch(() => { /* storage unavailable: try again on the next start */ });
+
+/* ---------------------------------------------------------------- caches on update */
+
+// Everything the extension caches, and nothing it remembers on your behalf. Caches are
+// derived data: the streak history, saved themes and settings are not in this list.
+const CACHE_KEYS = ["planner_cache_v1", "heatmap_widget_cache_v1", "daily_quote"];
+const CACHE_PREFIXES = [
+    "nasa_apod_",              // APOD payloads, their metadata and the "missing day" markers
+    "canvas_mail_cache_v1_",   // Canvas Mail Refined threads, detail pages, index
+    "canvas_mail_self_v1_",    // remembered /users/self id, revalidated on every page load
+    "canvasrefined_gs_cache_", // global-search course index
+];
+// Deliberately NOT cleared: canvas_mail_read_v1_* (which conversations you have already
+// read - that is state, not a cache, and clearing it would resurrect unread badges), the
+// images you picked from disk, and the theme undo snapshot.
+
+async function deleteAllCaches() {
+    let all = {};
+    try {
+        all = await chrome.storage.local.get(null);
+    } catch (e) {
+        return [];
+    }
+    const doomed = Object.keys(all).filter(key =>
+        CACHE_KEYS.indexOf(key) !== -1 || CACHE_PREFIXES.some(prefix => key.indexOf(prefix) === 0));
+    if (doomed.length) {
+        try { await chrome.storage.local.remove(doomed); } catch (e) { /* best effort */ }
+    }
+    return doomed;
+}
+
+// Page-level caches live in content scripts, which rebuild them on demand. Ask the open
+// Canvas tabs to refill instead of waiting for the next reload; tabs without the content
+// script simply reject the message.
+async function refreshOpenTabs() {
+    let tabs = [];
+    try {
+        tabs = await chrome.tabs.query({});
+    } catch (e) {
+        return;
+    }
+    await Promise.all(tabs.map(tab => new Promise(resolve => {
+        if (tab.id === undefined || tab.id === null) { resolve(); return; }
+        // Right after an update the old content scripts are orphaned and never answer, so
+        // never wait on them: the tab refills its own cache when it is next reloaded.
+        const timer = setTimeout(resolve, 2000);
+        const done = () => { clearTimeout(timer); resolve(); };
+        try {
+            chrome.tabs.sendMessage(tab.id, { message: "clearPlannerCache" }, () => {
+                void chrome.runtime.lastError;   // no content script, or an orphaned one
+                done();
+            });
+        } catch (e) {
+            done();
+        }
+    })));
+}
+
+async function refreshAllCaches() {
+    const removed = await deleteAllCaches();
+    // Worker-owned caches: fetch them now so the next page load has them ready.
+    try { await getDailyQuote(); } catch (e) { /* offline: refetched on demand */ }
+    try { await getNasaBackground(); } catch (e) { /* offline: refetched on demand */ }
+    await refreshOpenTabs();
+    console.log("Canvas Refined: cleared " + removed.length + " cache entries after update");
+    return removed;
+}
 
 // NASA serves APOD from its own site now: /wp-json/wp/v2/apod-basic/<YYMMDD>.
 // No API key and no per-key quota, but the response carries no usable CORS

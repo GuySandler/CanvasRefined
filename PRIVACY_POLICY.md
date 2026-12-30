@@ -53,8 +53,9 @@ Your data is used exclusively to:
 
 - All user data is stored locally on your device using Chrome's storage API
 - The Extension does not maintain servers or databases
-- Your data remains on your device and is not synced to external services (unless you enable Chrome sync, which is controlled by Google's Privacy Policy)
-- Data is only accessible to the Canvas domain
+- Settings, streak history, todo subtask checklists, per-course final-grade targets, saved themes and custom CSS are also written to `chrome.storage.sync` when you are signed in to Chrome, so they follow your browser profile to your other devices. That sync is provided and controlled by Google under its own Privacy Policy, and nothing is sent to us. No course info is synced, only user settings and extension features.
+- Background and card images you upload yourself, the planner / heatmap / Canvas Mail caches, cached background quotes and the error log stay on this device only
+- The extension only accesses data on user allowed Canvas domain(s)
 
 ## Permissions Used
 

@@ -296,7 +296,8 @@ div[style*='background-color: rgb(245, 245, 245)'],
 #grades_summary a.toggle_comments_link,
 #grades_summary a.toggle_score_details_link,
 #grades_summary a.toggle_rubric_assessments_link,
-.course-list-table-row:hover {
+.course-list-table-row:hover,
+.course-list-table-row.course-list-unpublished-course-row {
     background:var(--bcbackground-1)!important
 }
 
@@ -1563,7 +1564,9 @@ html.cr-anim-entrance-prep *:not(
     #left-side-wrapper,
     #menu,
     #better-sidebar-container,
-    #canvasrefined-overlay-host
+    #canvasrefined-overlay-host,
+    #canvasrefined-mail-root,
+    #canvasrefined-mail-root *
 ) {
     opacity: 0 !important;
     /* Vertical only, and upward: a horizontal offset (or the old rotate) widened the
@@ -1596,7 +1599,9 @@ html.cr-anim-entrance *:not(
     #left-side-wrapper,
     #menu,
     #better-sidebar-container,
-    #canvasrefined-overlay-host
+    #canvasrefined-overlay-host,
+    #canvasrefined-mail-root,
+    #canvasrefined-mail-root *
 ) {
     transition: opacity calc(0.5s + 0.2s * var(--child-of-5)) ease-out,
                 transform calc(0.5s + 0.2s * var(--child-of-5)) ease-out;
@@ -1635,7 +1640,9 @@ html.cr-anim-stagger *:not(
     #left-side-wrapper,
     #menu,
     #better-sidebar-container,
-    #canvasrefined-overlay-host
+    #canvasrefined-overlay-host,
+    #canvasrefined-mail-root,
+    #canvasrefined-mail-root *
 ) {
     /* transform, not translate: the pre-roll offsets each element with
        transform: translateY(...), so transitioning transform is what makes them drop in

@@ -88,9 +88,7 @@
 .canvasrefined-course-percent-sign{margin-left: 4px;}
 .canvasrefined-gpa-name {margin: 0;width: 120px;}
 
-.canvasrefined-gpa-course, #canvasrefined-cumulative-gpa {padding:6px;display:flex; align-items: center;border-bottom:1px solid #c7cdd1;border-bottom:none!important;}
-#canvasrefined-cumulative-gpa { font-weight: 16px;}
-#canvasrefined-cumulative-gpa .canvasrefined-gpa-name {font-weight: bold;}
+.canvasrefined-gpa-course {padding:6px;display:flex; align-items: center;border-bottom:1px solid #c7cdd1;border-bottom:none!important;}
 .canvasrefined-gpa-open {text-align:center}
 .canvasrefined-gpa-open:hover {cursor: pointer}
 .canvasrefined-gpa-courses {min-width:600px;width:max-content;}
@@ -112,6 +110,40 @@
 /* count badge: theme "Background Alt" surface with the theme's Text Main number;
    in light mode (no --bc vars) it falls back to the dark-mode palette pill */
 .better-todo-section-count {flex:none;margin-left:auto;background:var(--bcbackground-1,#161616);color:var(--bctext-0,#f5f5f5);border-radius:8px;padding:1px 7px;font-size:10.5px;font-weight:700;}
+/* Better Todo: subtasks (per-row checklist, options.todo_subtasks).
+   The chip sits first in the due line so a long date or score badge can never push it
+   out of the card; each checklist row is a mini version of the big todo cards: same
+   surface colour and radius, checkbox, text, delete. */
+.better-todo-subtask-toggle {display:inline-flex;align-items:center;gap:3px;flex:none;padding:1px 6px 1px 4px;border:none;border-radius:999px;background:color-mix(in srgb, var(--bctext-0,#000) 9%, transparent);color:var(--bctext-1,#050505);font-size:10.5px;font-weight:700;line-height:1.35;cursor:pointer;transition:background .2s ease,color .2s ease;}
+.better-todo-subtask-toggle:hover,.better-todo-subtask-toggle:focus-visible {background:color-mix(in srgb, var(--bctext-0,#000) 18%, transparent);color:var(--bclinks,#418df1);}
+.better-todo-subtask-toggle.better-todo-subtask-complete {color:var(--bclinks,#418df1);}
+.better-todo-subtask-toggle svg {flex:none;}
+.better-todo-subtask-count {font-variant-numeric:tabular-nums;}
+.better-todo-subtask-plus {font-size:12px;line-height:1;}
+.better-todo-subtasks {display:none;flex-direction:column;gap:4px;margin:3px 0 2px 6px;padding:0;box-sizing:border-box;}
+.better-todo-subtask {display:flex;align-items:center;gap:7px;min-height:26px;padding:4px 7px 4px 6px;border-radius:5px;box-sizing:border-box;background:var(--bcbackground-2,#d9d9d9);border:0;}
+/* Custom-drawn box: native checkboxes follow the OS colour scheme, which read as filled
+   squares on a dark theme. The element+attribute selector (and the !important resets)
+   are there because Canvas ships its own input[type=checkbox] rules that out-specify a
+   bare class selector and would otherwise add padding, margins or stray borders. */
+input.better-todo-subtask-box[type="checkbox"] {-webkit-appearance:none;appearance:none;flex:0 0 auto;width:13px;height:13px;min-width:13px;max-width:13px;min-height:13px;max-height:13px;margin:0!important;padding:0!important;border:1.5px solid var(--bctext-2,#4f4f4f)!important;border-radius:3px;background:transparent center / 8px 8px no-repeat;box-shadow:none!important;text-shadow:none!important;cursor:pointer;accent-color:var(--bclinks,#418df1);transition:background-color .15s ease,border-color .15s ease;}
+input.better-todo-subtask-box[type="checkbox"]:hover {border-color:var(--bclinks,#418df1)!important;}
+input.better-todo-subtask-box[type="checkbox"]:checked {border-color:var(--bclinks,#418df1)!important;background-color:var(--bclinks,#418df1)!important;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23ffffff' stroke-width='4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M20 6L9 17l-5-5'/%3E%3C/svg%3E");}
+.better-todo-subtask-text {flex:1 1 auto;min-width:0;font-size:12px;line-height:1.35;color:var(--bctext-0,#000);word-break:break-word;cursor:pointer;}
+.better-todo-subtask-delete {flex:none;display:flex;align-items:center;justify-content:center;width:16px;height:16px;padding:0;border:none;border-radius:3px;background:transparent;color:var(--bctext-2,#4f4f4f);font-size:10px;line-height:1;cursor:pointer;opacity:0;transition:opacity .2s ease,color .2s ease;}
+.better-todo-subtask:hover .better-todo-subtask-delete,.better-todo-subtask-delete:focus-visible {opacity:.65;}
+.better-todo-subtask-delete:hover {opacity:1;color:#ff2d55;}
+/* Add row. Canvas' input[type=text] rules (padding, margins, height) out-specify a bare
+   class selector, which is what knocked the field and its button out of line; match them
+   with the element+attribute selector and pin both boxes to the same 26px. */
+.better-todo-subtask-add {display:flex;align-items:center;flex-wrap:nowrap;gap:5px;margin-top:1px;}
+input.better-todo-subtask-input[type="text"] {flex:1 1 auto;min-width:0;width:auto;height:26px!important;min-height:26px;max-height:26px;margin:0!important;padding:0 8px!important;border:1px solid color-mix(in srgb, var(--bctext-0,#000) 14%, transparent)!important;border-radius:5px;background:var(--bcbackground-2,#d9d9d9);color:var(--bctext-0,#000);font-family:inherit;font-size:12px!important;line-height:normal;box-sizing:border-box;box-shadow:none!important;outline:none;}
+input.better-todo-subtask-input[type="text"]::placeholder {color:var(--bctext-2,#4f4f4f);opacity:.85;}
+input.better-todo-subtask-input[type="text"]:focus {border-color:var(--bclinks,#418df1)!important;}
+button.better-todo-subtask-addbtn {flex:0 0 26px;display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;min-height:26px;margin:0!important;padding:0!important;border:0!important;border-radius:5px;background:color-mix(in srgb, var(--bctext-0,#000) 10%, transparent);color:var(--bctext-0,#000);font-family:inherit;line-height:1;box-sizing:border-box;cursor:pointer;transition:background .2s ease,color .2s ease;}
+button.better-todo-subtask-addbtn:hover {background:var(--bclinks,#418df1);color:#fff;}
+button.better-todo-subtask-addbtn svg {width:14px;height:14px;display:block;fill:currentColor;}
+@media (prefers-reduced-motion: reduce) {.better-todo-subtask-toggle,.better-todo-subtask-addbtn,.better-todo-subtask-delete,input.better-todo-subtask-box[type="checkbox"] {transition:none;}}
 .canvasrefined-todo-icon svg {height: 18px; width: 18px;margin:0}
 .canvasrefined-todoitem-course {overflow: hidden; text-overflow: ellipsis;white-space: nowrap;}
 .canvasrefined-todoitem-title {font-size: 14px;font-weight:bold;display:inline;margin-top:2px;}
@@ -139,29 +171,24 @@
 .canvasrefined-gpa-header {font-size:16px;font-weight: bold;padding: 0;margin: 0;}
 .canvasrefined-gpa-card {width: 262px; box-shadow: 0 2px 5px rgba(0,0,0,.3);border-radius:4px;margin: 36px 0 0 36px;display: inline-block;padding: 18px;box-sizing: border-box;vertical-align: top;}
 .canvasrefined-gpa-card p {margin: 0;}
-#cumulative-gpa .canvasrefined-gpa-name {font-weight:bold;}
-#canvasrefined-gpa-unweighted, #canvasrefined-gpa-weighted, #canvasrefined-gpa-cumulative {font-size: 24px; font-weight: bold;margin-top: 10px}
+#canvasrefined-gpa-unweighted, #canvasrefined-gpa-weighted {font-size: 24px; font-weight: bold;margin-top: 10px}
 .canvasrefined-gpa-card.gpa-show-on-hover #canvasrefined-gpa-unweighted,
-.canvasrefined-gpa-card.gpa-show-on-hover #canvasrefined-gpa-weighted,
-.canvasrefined-gpa-card.gpa-show-on-hover #canvasrefined-gpa-cumulative {
+.canvasrefined-gpa-card.gpa-show-on-hover #canvasrefined-gpa-weighted {
     filter: blur(8px);
     transition: filter 0.2s ease;
     user-select: none;
 }
 .canvasrefined-gpa-card.gpa-show-on-hover:hover #canvasrefined-gpa-unweighted,
 .canvasrefined-gpa-card.gpa-show-on-hover:hover #canvasrefined-gpa-weighted,
-.canvasrefined-gpa-card.gpa-show-on-hover:hover #canvasrefined-gpa-cumulative,
 .canvasrefined-gpa-card.gpa-show-on-hover:focus-within #canvasrefined-gpa-unweighted,
-.canvasrefined-gpa-card.gpa-show-on-hover:focus-within #canvasrefined-gpa-weighted,
-.canvasrefined-gpa-card.gpa-show-on-hover:focus-within #canvasrefined-gpa-cumulative {
+.canvasrefined-gpa-card.gpa-show-on-hover:focus-within #canvasrefined-gpa-weighted {
     filter: blur(0);
 }
 .canvasrefined-gpa-edit-btn {background: #f5f5f5; border: 1px solid #c7cdd1; border-radius:6px; width: 100%; padding: 5px 0px; color: #000;margin-top: 10px}
 .canvasrefined-due-soon {background: #db3754; padding: 1px 4px; color: #fff; border-radius: 4px;display:inline-block}
 .canvasrefined-assignment-overdue { background: #db3754!important;color:#fff!important;}
 .canvasrefined-gpa-course-header {display: flex;}
-.canvasrefined-course-customgr {margin: 0 10px;}
-.canvasrefined-course-customgr-label {margin-left: 5px;}
+.canvasrefined-course-customgr {margin: 0;justify-self: center;width: 15px;height: 15px;cursor: pointer;accent-color: var(--cr-gpa-accent,var(--ic-brand-primary,#0374b5));}
 .canvasrefined-course-credits {margin-right: 20px;}
 .canvasrefined-todo-label-btn {display:inline-block;margin:0px 2px 2px 0;background: #f5f5f5;border:1px solid #c7cdd1;padding: 2px;border-radius:4px;}
 .canvasrefined-todo-label {background: var(--ic-link-color);color:#fff;padding:2px 4px;border-radius:3px;display:inline;height:100%;margin-right:5px;}
@@ -259,8 +286,10 @@
     border: 1px solid #d4a017;
     border-left: 4px solid #d4a017;
     border-radius: 6px;
-    background: #fff8e1;
-    color: #333;
+    /* Amber stays amber; the surfaces follow the user's theme so this does not glare on a
+       dark quiz page (the banner only shows on pre-take pages, where dark mode is still on). */
+    background: color-mix(in srgb, #d4a017 12%, var(--bcbackground-0, #fff8e1));
+    color: var(--bctext-0, #333);
     font-family: inherit;
     font-size: 14px;
     line-height: 1.45;
@@ -270,7 +299,7 @@
     font-weight: 700;
     font-size: 15px;
     margin-bottom: 6px;
-    color: #7a5a00;
+    color: color-mix(in srgb, #d4a017 80%, var(--bctext-0, #7a5a00));
 }
 .canvasrefined-quiz-safe-info { margin: 0 0 10px; }
 .canvasrefined-quiz-safe-row {
@@ -290,15 +319,15 @@
 .canvasrefined-quiz-safe-toggle-label { font-weight: 600; }
 .canvasrefined-quiz-safe-dismiss {
     margin-left: auto;
-    background: #f5f5f5;
-    border: 1px solid #c7cdd1;
+    background: var(--bcbackground-2, #f5f5f5);
+    border: 1px solid var(--bcborders, #c7cdd1);
     border-radius: 6px;
     padding: 4px 10px;
     cursor: pointer;
     font-size: 13px;
-    color: #000 !important;
+    color: var(--bctext-0, #000) !important;
 }
-.canvasrefined-quiz-safe-dismiss:hover { background: #ececec; }
+.canvasrefined-quiz-safe-dismiss:hover { background: color-mix(in srgb, var(--bctext-0, #000) 8%, var(--bcbackground-2, #ececec)); }
 
 .canvasrefined-gs-nav-item { list-style: none; }
 .canvasrefined-gs-nav-item .ic-app-header__menu-list-link { cursor: pointer; }
@@ -390,6 +419,8 @@
 .canvasrefined-gs-type-course { background: #dff3f3; color: #0b6e6e; border-color: #b3dede; }
 .canvasrefined-gs-type-grades { background: #e8eefc; color: #1d4ed8; border-color: #c3d2f5; }
 .canvasrefined-gs-type-home { background: #e7f6ec; color: #1b7a3d; border-color: #c2e6cd; }
+.canvasrefined-gs-type-person { background: #e9e6fb; color: #4b32a8; border-color: #cfc7f2; }
+.canvasrefined-gs-type-inbox { background: #e6f0fb; color: #1a4f8a; border-color: #c3d9f1; }
 .canvasrefined-gs-status {
     display: flex; align-items: center; gap: 10px; padding: 6px 14px;
     border-top: 1px solid var(--bcborders, #e2e6e8);
@@ -508,7 +539,8 @@
     display: none !important;
 }
 #canvasrefined-gpa-modal {
-    --cr-gpa-course-cols: 30px minmax(0,1fr) 80px 58px 118px 16px minmax(88px,auto);
+    /* last column is the per-course ⚙, which only advanced mode shows */
+    --cr-gpa-course-cols: 30px minmax(0,1fr) 80px 58px 118px 96px 0;
     --cr-gpa-accent: var(--ic-brand-primary,#0374b5);
     position:fixed;inset:0;z-index:2147483100;background:rgba(15,25,40,.5);backdrop-filter:blur(3px);
     display:flex;align-items:center;justify-content:center;padding:16px;
@@ -528,20 +560,29 @@
 .cr-gpa-pane {min-width:0;overflow-y:auto;padding:14px 20px 20px;}
 .cr-gpa-pane-scale {border-left:1px solid var(--bcborders,#c7cdd1);padding-left:14px;}
 .cr-gpa-pane-head {font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--bctext-2,#9aa3ab);margin:0 0 10px;}
+/* Courses head carries the "auto-detect types" action and its result. */
+.cr-gpa-pane-head-row {display:flex;align-items:center;gap:8px;}
+.cr-gpa-pane-head-row > span:first-child {flex:0 0 auto;}
+.cr-gpa-detect-status {flex:1 1 auto;min-width:0;text-transform:none;letter-spacing:0;font-weight:600;color:var(--bctext-2,#9aa3ab);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.cr-gpa-detect {flex:0 0 auto;display:inline-flex;align-items:center;gap:5px;padding:3px 9px;border:1px solid var(--bcborders,#c7cdd1);border-radius:999px;background:transparent;color:var(--bctext-2,#9aa3ab);font:inherit;font-size:10.5px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;cursor:pointer;transition:background .15s ease,color .15s ease,border-color .15s ease;}
+.cr-gpa-detect:hover {background:color-mix(in srgb, var(--bctext-0,#2d3b45) 9%, transparent);color:var(--bctext-0,#2d3b45);border-color:var(--bctext-2,#9aa3ab);}
+.cr-gpa-detect:active {transform:translateY(.5px);}
+.cr-gpa-detect:disabled {opacity:.55;cursor:default;}
+.cr-gpa-detect svg {flex:none;opacity:.85;}
 .cr-gpa-modal .canvasrefined-gpa {display:block!important;margin:0;padding:0;border:none;box-shadow:none!important;overflow:visible;position:static;background:transparent!important;border-radius:0;}
 .cr-gpa-modal .canvasrefined-gpa .canvasrefined-gpa-header {display:none;}
 .cr-gpa-modal .canvasrefined-gpa-courses-container {margin:0;width:100%;overflow:visible;}
 .cr-gpa-modal .canvasrefined-gpa-courses {display:flex;flex-direction:column;min-width:0;width:100%;}
 .cr-gpa-colhead,
-.cr-gpa-modal .canvasrefined-gpa-course,
-.cr-gpa-modal #canvasrefined-cumulative-gpa {display:grid;grid-template-columns:var(--cr-gpa-course-cols);column-gap:10px;align-items:center;}
+.cr-gpa-modal .canvasrefined-gpa-course {display:grid;grid-template-columns:var(--cr-gpa-course-cols);column-gap:10px;align-items:center;}
 .cr-gpa-colhead {padding:0 8px 6px;font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--bctext-2,#9aa3ab);}
-.cr-gpa-colhead .cr-gpa-colhead-custom {grid-column:6 / span 2;}
+.cr-gpa-colhead .cr-gpa-colhead-custom {grid-column:6;text-align:center;line-height:1.15;}
 .cr-gpa-modal .canvasrefined-gpa-course {padding:7px 8px;border-radius:10px;}
 .cr-gpa-modal .canvasrefined-gpa-course:hover {background:color-mix(in srgb, var(--bctext-0,#2d3b45) 5%, transparent);}
 .cr-gpa-modal .canvasrefined-gpa-letter-grade {width:auto;margin:0;display:flex;align-items:center;justify-content:center;min-height:26px;padding:0 2px;border-radius:8px;font-size:12px;font-weight:700;background:transparent;color:var(--bctext-0,#2d3b45);}
 .cr-gpa-modal [data-grade-letter] .canvasrefined-gpa-letter-grade {background:transparent;color:var(--bctext-0,#2d3b45);}
-.cr-gpa-modal .canvasrefined-gpa-name {margin:0;width:auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:14px;font-weight:500;}
+.cr-gpa-modal .canvasrefined-gpa-name {display: flex;align-items: center;gap: 6px;margin:0;width:auto;min-width:0;font-size:14px;font-weight:500;}
+.cr-gpa-name-text {min-width: 0;overflow: hidden;text-overflow: ellipsis;white-space: nowrap;}
 .cr-gpa-modal .canvasrefined-gpa-percent-container,
 .cr-gpa-modal .canvasrefined-course-credits {margin:0;display:flex;align-items:center;gap:4px;}
 .cr-gpa-modal .canvasrefined-course-percent,
@@ -554,14 +595,71 @@
 .cr-gpa-modal .canvasrefined-course-weight:focus {outline:none;border-color:var(--cr-gpa-accent);}
 .cr-gpa-modal .canvasrefined-course-customgr {margin:0;width:16px;height:16px;accent-color:var(--cr-gpa-accent);cursor:pointer;}
 .cr-gpa-modal .canvasrefined-course-customgr-label {margin:0;font-size:12px;color:var(--bctext-2,#9aa3ab);cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
-.cr-gpa-modal #canvasrefined-cumulative-gpa {order:100;margin-top:10px;padding:12px 8px 4px;border-top:1px dashed var(--bcborders,#c7cdd1);}
-.cr-gpa-modal #canvasrefined-cumulative-gpa .canvasrefined-gpa-name {font-weight:700;}
 .cr-gpa-seg {display:flex;gap:8px;padding:0;background:transparent;margin:0 0 14px;}
 .cr-gpa-preset {flex:1;border:1px solid var(--bcborders,#c7cdd1);background:transparent;color:var(--bctext-2,#9aa3ab);border-radius:8px;padding:7px 10px;font-size:13px;font-weight:600;cursor:pointer;font-family:inherit;}
 .cr-gpa-preset:hover {color:var(--bctext-0,#2d3b45);}
 .cr-gpa-preset.active {background:var(--bcbackground-0,#fff);color:var(--bctext-0,#2d3b45);border-color:var(--bctext-2,#9aa3ab);}
+/* "Advanced GPA": a compact switch in the calculator header, off by default. */
+.cr-gpa-head .cr-gpa-adv {display: inline-flex;align-items: center;gap: 8px;flex: 0 0 auto;padding: 5px 10px;border: 1px solid var(--bcborders,#c7cdd1);border-radius: 999px;background: color-mix(in srgb, var(--bctext-0,#2d3b45) 4%, transparent);color: var(--bctext-0,#2d3b45);font: inherit;font-size: 12px;font-weight: 600;white-space: nowrap;cursor: pointer;transition: background .15s ease,border-color .15s ease;}
+.cr-gpa-head .cr-gpa-adv:hover {background: color-mix(in srgb, var(--bctext-0,#2d3b45) 9%, transparent);}
+.cr-gpa-head .cr-gpa-adv-track {position: relative;flex: 0 0 auto;width: 30px;height: 17px;border-radius: 999px;background: color-mix(in srgb, var(--bctext-0,#2d3b45) 20%, transparent);transition: background .15s ease;}
+.cr-gpa-head .cr-gpa-adv-knob {position: absolute;top: 2.5px;left: 2.5px;width: 12px;height: 12px;border-radius: 50%;background: #fff;box-shadow: 0 1px 2px #0003;transition: transform .15s ease;}
+.cr-gpa-head .cr-gpa-adv[aria-checked="true"] {border-color: color-mix(in srgb,#8dd28d 55%, var(--bcborders,#c7cdd1));background: color-mix(in srgb,#8dd28d 18%, transparent);}
+.cr-gpa-head .cr-gpa-adv[aria-checked="true"] .cr-gpa-adv-track {background: #8dd28d;}
+.cr-gpa-head .cr-gpa-adv[aria-checked="true"] .cr-gpa-adv-knob {transform: translateX(13px);}
+/* Advanced-only controls stay out of the way until the switch is on. */
+.cr-gpa-modal .cr-gpa-del,
+.cr-gpa-modal .cr-gpa-row-add,
+.cr-gpa-modal .cr-gpa-scale-btn,
+.cr-gpa-modal .cr-gpa-scope-reset,
+.cr-gpa-modal .cr-gpa-note-adv {display: none;}
+.cr-gpa-modal.is-advanced .cr-gpa-del,
+.cr-gpa-modal.is-advanced .cr-gpa-row-add,
+.cr-gpa-modal.is-advanced .cr-gpa-note-adv {display: flex;}
+.cr-gpa-modal.is-advanced .cr-gpa-scale-btn {display: inline-flex;}
+.cr-gpa-modal.is-advanced {--cr-gpa-course-cols: 30px minmax(0,1fr) 80px 58px 118px 96px 22px;}
+.cr-gpa-modal.is-advanced .cr-gpa-scope-reset {display: inline-flex;}
+.cr-gpa-modal.is-advanced .cr-gpa-scale-head {grid-template-columns: 40px 1fr 1fr auto;}
 .cr-gpa-scale-head {display:grid;grid-template-columns:40px 1fr 1fr;gap:8px;padding:0 2px 4px;font-size:10.5px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--bctext-2,#9aa3ab);}
-.cr-gpa-row {display:grid;grid-template-columns:40px 1fr 1fr;gap:8px;align-items:center;padding:2px 0 0;}
+/* A scale row is chip + two fields + "ignore" + delete, so flex beats a fixed grid. */
+.cr-gpa-row {display:flex;gap:6px;align-items:center;padding:2px 0 0;}
+.cr-gpa-chip {flex:0 0 40px;}
+.cr-gpa-field {flex:1 1 0;}
+.cr-gpa-del {flex:0 0 auto;width:18px;height:18px;padding:0;border:none;border-radius:4px;background:none;color:var(--bctext-2,#9aa3ab);font-size:15px;line-height:1;cursor:pointer;}
+.cr-gpa-del:hover {color:#ff6b6b;background:color-mix(in srgb,#ff6b6b 14%, transparent);}
+.cr-gpa-add {flex:0 0 auto;padding:3px 9px;border:1px dashed var(--bcborders,#c7cdd1);border-radius:7px;background:none;color:var(--bctext-1,#4f4f4f);font:inherit;font-size:11px;font-weight:600;white-space:nowrap;cursor:pointer;}
+.cr-gpa-add:hover {border-style:solid;color:var(--bctext-0,#2d3b45);}
+/* The grade-name box is a bare input. The numeric fields live inside .cr-gpa-field, which
+   draws their border, so those inputs get a hard reset (border/border-radius/background/
+   padding/shadow with !important). Matching that reset is what gives this box its outline. */
+.cr-gpa-row-add input.cr-gpa-new-label[type="text"] {
+    flex: 0 0 60px;height: 24px;box-sizing: border-box;
+    border: 1px solid var(--bcborders,#c7cdd1) !important;
+    border-radius: 8px !important;
+    background: transparent !important;
+    padding: 0 8px !important;
+    color: var(--bctext-0,#2d3b45);font: inherit;font-size: 12.5px;text-align: center;cursor: text;
+}
+.cr-gpa-row-add input.cr-gpa-new-label[type="text"]::placeholder {color: var(--bctext-2,#9aa3ab);}
+.cr-gpa-row-add input.cr-gpa-new-label[type="text"]:hover {border-color: color-mix(in srgb, var(--bctext-0,#2d3b45) 32%, var(--bcborders,#c7cdd1)) !important;}
+.cr-gpa-row-add input.cr-gpa-new-label[type="text"]:focus {
+    border-color: var(--cr-gpa-accent,var(--ic-brand-primary,#0374b5)) !important;
+    outline: none !important;
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--cr-gpa-accent,var(--ic-brand-primary,#0374b5)) 22%, transparent) !important;
+}
+.cr-gpa-scope-reset {margin:0 0 6px;padding:3px 9px;border:1px solid var(--bcborders,#c7cdd1);border-radius:7px;background:none;color:var(--bctext-1,#4f4f4f);font:inherit;font-size:11px;font-weight:600;cursor:pointer;}
+.cr-gpa-scope-reset:hover {border-color:var(--cr-gpa-accent,var(--ic-brand-primary,#0374b5));color:var(--bctext-0,#2d3b45);}
+/* While one course's scale is open: name it and give a way back to the school-wide scale. */
+.cr-gpa-scope-bar {display: flex;align-items: center;gap: 8px;flex-wrap: wrap;margin: 0 0 8px;}
+.cr-gpa-scope-back {flex: 0 0 auto;display: inline-flex;align-items: center;gap: 4px;padding: 3px 9px;border: 1px solid color-mix(in srgb, var(--cr-gpa-accent,var(--ic-brand-primary,#0374b5)) 45%, transparent);border-radius: 999px;background: color-mix(in srgb, var(--cr-gpa-accent,var(--ic-brand-primary,#0374b5)) 12%, transparent);color: var(--cr-gpa-accent,var(--ic-brand-primary,#0374b5));font: inherit;font-size: 11px;font-weight: 700;white-space: nowrap;cursor: pointer;}
+.cr-gpa-scope-back:hover {background: color-mix(in srgb, var(--cr-gpa-accent,var(--ic-brand-primary,#0374b5)) 22%, transparent);}
+.cr-gpa-scope-name {min-width: 0;font-size: 11px;color: var(--bctext-2,#9aa3ab);overflow: hidden;text-overflow: ellipsis;white-space: nowrap;}
+/* The row whose scale is being edited */
+.cr-gpa-modal .canvasrefined-gpa-course.is-scoped {background: color-mix(in srgb, var(--cr-gpa-accent,var(--ic-brand-primary,#0374b5)) 10%, transparent);box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cr-gpa-accent,var(--ic-brand-primary,#0374b5)) 35%, transparent);}
+/* Per-course scale button, only present while the calculator modal is open */
+.cr-gpa-scale-btn {display: inline-flex;align-items: center;justify-content: center;justify-self: center;flex: 0 0 auto;width: 18px;height: 18px;padding: 0;border: none;border-radius: 4px;background: none;color: var(--bctext-2,#9aa3ab);line-height: 1;cursor: pointer;}
+.cr-gpa-scale-btn svg {width: 13px;height: 13px;display: block;}
+.cr-gpa-scale-btn:hover {color:var(--bctext-0,#2d3b45);background:color-mix(in srgb, var(--bctext-0,#2d3b45) 8%, transparent);}
 .cr-gpa-row:hover {background:color-mix(in srgb, var(--bctext-0,#2d3b45) 4%, transparent);border-radius:8px;}
 .cr-gpa-chip {display:flex;align-items:center;justify-content:center;height:24px;border-radius:7px;background:color-mix(in srgb, var(--bctext-0,#2d3b45) 7%, transparent);font-weight:700;font-size:12px;}
 .cr-gpa-field {display:flex;align-items:center;min-width:0;border:1px solid var(--bcborders,#c7cdd1);border-radius:8px;height:24px;background:transparent;overflow:hidden;}
@@ -578,8 +676,18 @@ input.cr-gpa-input[type="text"]:focus,
 input.cr-gpa-input[type="text"]:focus-visible {outline:none !important;box-shadow:none !important;border-color:transparent !important;}
 .cr-gpa-suffix {flex:none;padding:0 8px 0 2px;font-size:11px;color:var(--bctext-2,#9aa3ab);}
 .cr-gpa-note {color:var(--bctext-2,#9aa3ab);font-size:12px;line-height:1.5;margin:14px 0 0;padding-top:12px;border-top:1px solid var(--bcborders,#c7cdd1);}
+/* Advanced-only "Weighted GPA": how many extra points AP/IB and Honors earn. Same advanced
+   gate as the rest of the editing tools; the weighted column's on/off lives in the Widgets
+   tab. */
+.cr-gpa-weights {display:none;margin-top:14px;padding-top:12px;border-top:1px solid var(--bcborders,#c7cdd1);}
+.cr-gpa-modal.is-advanced .cr-gpa-weights {display:block;}
+.cr-gpa-weights .cr-gpa-pane-head {margin:0 0 6px;}
+.cr-gpa-weight-row {display:flex;align-items:center;gap:8px;padding:2px 0;}
+.cr-gpa-weight-row .cr-gpa-field {flex:0 0 76px;height:24px;}
+.cr-gpa-weight-label {flex:1 1 auto;min-width:0;font-size:12.5px;color:var(--bctext-1,#4f4f4f);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 @media (max-width:720px) {
-    #canvasrefined-gpa-modal {--cr-gpa-course-cols:26px minmax(0,1fr) 72px 52px 108px 15px 88px;padding:8px;}
+    #canvasrefined-gpa-modal {--cr-gpa-course-cols:24px minmax(0,1fr) 64px 48px 96px 78px 0;padding:8px;}
+    #canvasrefined-gpa-modal.is-advanced {--cr-gpa-course-cols:24px minmax(0,1fr) 64px 48px 96px 78px 20px;}
     .cr-gpa-body {grid-template-columns:1fr;}
     .cr-gpa-pane-scale {border-left:none;border-top:1px solid var(--bcborders,#c7cdd1);}
 }
@@ -797,9 +905,10 @@ input.cr-gpa-input[type="text"]:focus-visible {outline:none !important;box-shado
 }
 
 /* ---------- Overlay chrome: NASA info + admire background ---------- */
-/* Fixed so it is always reachable, but right/bottom are set from the #content box, so the
-   buttons sit in the content area instead of over the right sidebar. */
-#canvasrefined-overlay-host {position:fixed;right:24px;bottom:24px;z-index:9999;display:flex;align-items:flex-end;gap:10px;}
+/* The info box + admire button: pinned to the bottom of the screen so they stay put however
+   tall the page is, and kept clear of the right-hand column (Better Todo) by the script,
+   which sets right from the content column's edge. */
+#canvasrefined-overlay-host {position:fixed;right:var(--cr-overlay-corner,12px);bottom:var(--cr-overlay-corner,12px);z-index:9999;display:flex;align-items:flex-end;gap:10px;}
 #canvasrefined-admire-btn {display:flex;align-items:center;justify-content:center;width:36px;height:36px;border-radius:50%;background:rgba(30,30,30,0.85);border:1px solid rgba(255,255,255,0.15);cursor:pointer;box-shadow:0 2px 8px rgba(0,0,0,0.4);transition:transform .15s ease,background .15s ease,border-color .15s ease;}
 #canvasrefined-admire-btn:hover {transform:scale(1.06);background:rgba(50,50,50,0.9);}
 #canvasrefined-admire-btn:active {transform:scale(.96);}
@@ -809,3 +918,1477 @@ input.cr-gpa-input[type="text"]:focus-visible {outline:none !important;box-shado
 html.cr-admire-mode {overflow:hidden !important;}
 .cr-admire-fade {transition:opacity .3s ease !important;}
 .cr-admire-hidden {opacity:0 !important;pointer-events:none !important;}
+
+/* Dark mode keyboard shortcut confirmation. Bottom center keeps it clear of the
+   overlay buttons in the bottom right; it never takes pointer input. */
+#canvasrefined-darkmode-toast {position:fixed;left:50%;bottom:24px;z-index:9998;display:flex;align-items:center;gap:9px;max-width:min(360px,80vw);padding:9px 15px;border-radius:999px;background:rgba(24,24,24,0.92);color:#f5f5f5;font-size:13px;font-weight:600;line-height:1.2;box-shadow:0 6px 20px rgba(0,0,0,0.35);opacity:0;transform:translate(-50%,8px);transition:opacity .16s ease,transform .16s ease;pointer-events:none;}
+#canvasrefined-darkmode-toast.canvasrefined-darkmode-toast-visible {opacity:1;transform:translate(-50%,0);}
+/* Pill dot doubles as the state indicator: warm for dark, light for light. */
+#canvasrefined-darkmode-toast::before {content:"";flex:0 0 auto;width:9px;height:9px;border-radius:50%;background:#c7cdd1;}
+#canvasrefined-darkmode-toast[data-dark="true"]::before {background:#56caf0;box-shadow:0 0 0 3px rgba(86,202,240,0.18);}
+@media (prefers-reduced-motion: reduce) {#canvasrefined-darkmode-toast {transition:none;}}
+
+/* Assignment streak card, mounted as the first child of the Better Todo sidebar. The flame
+   colour comes from --cr-streak-color, which the script sets per tier. */
+.canvasrefined-streak {--cr-streak-color: #ff9f45;/* Text-safe variants of the tier hue: pulled toward the theme's own text colour, which is what keeps pale tiers (jade, gold) legible on a light preset as well as a dark one. The flame keeps the raw colour - it is a graphic, not text. Ratios measured in Chrome: the 21px bold count clears 3:1 and the 10px chip clears 4.5:1 for every tier on both presets. */--cr-streak-ink: color-mix(in srgb, var(--cr-streak-color) 50%, var(--bctext-0, #000));--cr-streak-ink-strong: color-mix(in srgb, var(--cr-streak-color) 40%, var(--bctext-0, #000));position: relative;margin: 0 0 10px;padding: 10px 12px 9px;border-radius: 10px;box-sizing: border-box;background: var(--bcbackground-2, #f5f5f5);border: 1px solid color-mix(in srgb, var(--cr-streak-color) 35%, var(--bcborders, #c7cdd1));color: var(--bctext-0, #2d3b45);font-size: 12px;line-height: 1.3;overflow: hidden;}
+.canvasrefined-streak::after {content: "";position: absolute;inset: 0;pointer-events: none;background: radial-gradient(120% 90% at 12% 0%, color-mix(in srgb, var(--cr-streak-color) 15%, transparent), transparent 70%);}
+.cr-streak-top {display: flex;align-items: center;gap: 1px;position: relative;z-index: 1;}
+.cr-streak-flame {display: inline-flex;flex: 0 0 auto;color: var(--cr-streak-color);filter: drop-shadow(0 0 6px color-mix(in srgb, var(--cr-streak-color) 55%, transparent));}
+.cr-streak-flame svg {display: block;width: 25px;height: 25px;}
+/* Layered flame: deep edge, tier-coloured body, hot core. */
+.cr-flame-outer {fill: color-mix(in srgb, var(--cr-streak-color) 60%, #4a0b00);}
+.cr-flame-body {fill: var(--cr-streak-color);}
+.cr-flame-core {fill: color-mix(in srgb, var(--cr-streak-color) 26%, #fffdf0);}
+.cr-streak-count {margin-left: 2px;font-size: 21px;font-weight: 800;letter-spacing: -.03em;color: var(--cr-streak-ink);font-variant-numeric: tabular-nums;}
+.cr-streak-unit {margin-left: 5px;font-weight: 600;opacity: .85;margin-right: auto;}
+.cr-streak-tier {font-size: 10px;font-weight: 700;text-transform: uppercase;letter-spacing: .05em;padding: 2px 6px;border-radius: 999px;background: color-mix(in srgb, var(--cr-streak-color) 20%, transparent);border: 1px solid color-mix(in srgb, var(--cr-streak-color) 40%, transparent);color: var(--cr-streak-ink-strong);white-space: nowrap;}
+.cr-streak-bar {position: relative;height: 5px;margin: 7px 0 0;border-radius: 999px;background: color-mix(in srgb, var(--bctext-0, #000) 14%, transparent);overflow: hidden;z-index: 1;}
+.cr-streak-bar > i {display: block;height: 100%;width: 0;border-radius: 999px;background: var(--cr-streak-ink-strong);transition: width .45s cubic-bezier(.2,.9,.2,1);}
+/* Streak at risk: no text, the flame itself goes hollow and wears a red badge. The badge's
+   ring is the card surface so it reads as a cut-out on top of the icon. */
+.cr-streak-flame {position: relative;}
+.canvasrefined-streak[data-risk="true"] .cr-flame-body,
+.canvasrefined-streak[data-risk="true"] .cr-flame-core {fill: transparent;}
+.canvasrefined-streak[data-risk="true"] .cr-flame-outer {fill: transparent;stroke: var(--cr-streak-color);stroke-width: 15;stroke-linejoin: round;}
+.canvasrefined-streak[data-risk="true"] .cr-streak-count {margin-left: 4px;}
+.canvasrefined-streak[data-risk="true"] .cr-streak-flame::after {content: "";position: absolute;top: 26%;right: -1px;width: 7px;height: 7px;border-radius: 50%;background: #ff2d55;box-shadow: 0 0 0 2px var(--bcbackground-2,#1e1e1e), 0 0 6px color-mix(in srgb, #ff2d55 55%, transparent);animation: cr-streak-risk-pulse 1.9s ease-in-out infinite;}
+@keyframes cr-streak-risk-pulse {0%,100% {transform: scale(1);opacity: 1;}50% {transform: scale(1.2);opacity: .82;}}
+@media (prefers-reduced-motion: reduce) {.canvasrefined-streak[data-risk="true"] .cr-streak-flame::after {animation: none;}}
+/* Top tiers get a colour-cycling flame (the count stays a readable solid colour). */
+.canvasrefined-streak[data-tier="prism"] .cr-streak-flame,
+.canvasrefined-streak[data-tier="eternal"] .cr-streak-flame {animation: cr-streak-flicker 2.4s ease-in-out infinite, cr-streak-hue 7s linear infinite;}
+@keyframes cr-streak-hue {from {filter: drop-shadow(0 0 6px color-mix(in srgb, var(--cr-streak-color) 55%, transparent)) hue-rotate(0deg);}to {filter: drop-shadow(0 0 10px color-mix(in srgb, var(--cr-streak-color) 65%, transparent)) hue-rotate(360deg);}}
+.canvasrefined-streak[data-tier="blazing"] .cr-streak-flame,
+.canvasrefined-streak[data-tier="violet-flame"] .cr-streak-flame,
+.canvasrefined-streak[data-tier="blue-flame"] .cr-streak-flame,
+.canvasrefined-streak[data-tier="jade-flame"] .cr-streak-flame,
+.canvasrefined-streak[data-tier="prism"] .cr-streak-flame,
+.canvasrefined-streak[data-tier="eternal"] .cr-streak-flame {animation: cr-streak-flicker 2.4s ease-in-out infinite;}
+@keyframes cr-streak-flicker {0%,100% {transform: scale(1) rotate(0deg);opacity: 1;}25% {transform: scale(1.06) rotate(-2deg);opacity: .92;}60% {transform: scale(.97) rotate(1.5deg);opacity: 1;}}
+@media (prefers-reduced-motion: reduce) {.canvasrefined-streak .cr-streak-flame {animation: none !important;filter: none !important;} .cr-streak-bar > i {transition: none;}}
+
+/* =====================================================================
+   Canvas Mail (Experiaments) — full-viewport inbox replacement.
+   Everything is scoped under .cr-mail; palette comes from the extension's
+   --bc* variables so it follows dark mode, theme presets and light mode.
+   ===================================================================== */
+html.cr-mail-open,
+html.cr-mail-open body {overflow: hidden !important;}
+/* The overlay paints a copy of #content's glass surface (custom background +
+   opacity + blur) and keeps the sidebar visible, so the native column is only
+   hidden from paint/tab order. */
+html.cr-mail-open #content {visibility: hidden !important; opacity: 0 !important;}
+/* The native nav badge would keep advertising unread mail while the inbox is
+   open. The Better Sidebar dot stays: canvas-mail.js publishes a locally
+   corrected count for it, so it agrees with the rows on screen. */
+html.cr-mail-open #global_nav_conversations_link .menu-item__badge,
+html.cr-mail-open #global_nav_conversations_link .ic-app-header__menu-list-item__badge {display: none !important;}
+/* Quick compose: the same compose dialog floated over whatever page the user is on. Only the
+   dialog is shown - the shell (rail / list / reader) is hidden and never populated. */
+html.cr-mail-quick-open,
+html.cr-mail-quick-open body {overflow: hidden !important;}
+/* Canvas scrolls its own columns rather than <body>, so lock those too - otherwise the page
+   keeps moving behind the floating compose. */
+html.cr-mail-quick-open #content,
+html.cr-mail-quick-open #not_right_side,
+html.cr-mail-quick-open .ic-Layout-contentWrapper,
+html.cr-mail-quick-open #main {overflow: hidden !important;}
+/* The storage flag is read before Canvas' inbox paints; hide the native
+   content area for that gap so the revamp does not flash the old UI. */
+html.cr-mail-pending #content {visibility: hidden !important; opacity: 0 !important;}
+
+#canvasrefined-mail-root.cr-mail {
+    /* Inbox opacity knob: set by the extension from Styles > Inbox opacity, and only while
+       a custom background is active. 100% leaves every surface exactly as it was; lower
+       values scale all of them so the wallpaper shows through the whole inbox instead of
+       only in the gaps. --cr-mail-blur does the same for the backdrop blur. */
+    --cr-mail-alpha: 100%;
+    --cr-mail-bg: color-mix(in srgb, var(--bcbackground-0, #ffffff) var(--cr-mail-alpha), transparent);
+    --cr-mail-rail: color-mix(in srgb, var(--bcbackground-0, #ffffff) calc(82 * var(--cr-mail-alpha) / 100), transparent);
+    --cr-mail-surface: color-mix(in srgb, var(--bcbackground-0, #ffffff) calc(90 * var(--cr-mail-alpha) / 100), transparent);
+    --cr-mail-surface-2: color-mix(in srgb, var(--bcbackground-0, #ffffff) calc(75 * var(--cr-mail-alpha) / 100), transparent);
+    --cr-mail-hover: color-mix(in srgb, var(--bctext-0, #000000) 7%, transparent);
+    --cr-mail-active: color-mix(in srgb, var(--bclinks, #418df1) 14%, transparent);
+    --cr-mail-border: color-mix(in srgb, var(--bcborders, #c7cdd1) 58%, transparent);
+    --cr-mail-text: var(--bctext-0, #2d3b45);
+    --cr-mail-text-2: var(--bctext-1, #586874);
+    --cr-mail-muted: var(--bctext-2, #75828c);
+    --cr-mail-accent: var(--bclinks, #418df1);
+    --cr-mail-danger: #e05561;
+    --cr-mail-danger-text: color-mix(in srgb, #e05561 68%, var(--bctext-0, #000));
+    --cr-mail-star: color-mix(in srgb, #f0b429 62%, var(--bctext-0, #000));
+    position: fixed;
+    inset: 0;
+    z-index: 2147483000;
+    display: flex;
+    flex-direction: column;
+    background: var(--cr-mail-bg);
+    color: var(--cr-mail-text);
+    font-family: inherit;
+    border-radius: 0 !important;
+    font-size: 14px;
+    line-height: 1.4;
+    text-align: left;
+    overflow: hidden;
+}
+
+/* Quick compose floats over the page, so the overlay is the dim: a slightly darker alpha over
+   whatever the user is looking at, with the dialog painted on top of it. This has to come
+   AFTER `#canvasrefined-mail-root.cr-mail` above - same specificity, and the base rule's
+   opaque background used to win on source order, which is why the floating compose sat on a
+   solid surface instead of dimming the page. The compose's own backdrop is neutralised so the
+   dim is not applied twice. */
+#canvasrefined-mail-root.cr-mail-quick {background: rgba(8, 10, 14, .35);}
+#canvasrefined-mail-root.cr-mail-quick .cr-mail-shell {display: none;}
+#canvasrefined-mail-root.cr-mail-quick .cr-mail-modal-backdrop {
+    background: transparent;
+    /* The dim is all we want here - no page-wide blur behind a floating compose. */
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+}
+#canvasrefined-mail-root.cr-mail *,
+#canvasrefined-mail-root.cr-mail *::before,
+#canvasrefined-mail-root.cr-mail *::after {box-sizing: border-box;}
+/* Keep these resets at one class of specificity so every component rule below
+   can still set its own background, colour and border. */
+.cr-mail button {font-family: inherit; color: inherit; background: none; border: 0; cursor: pointer;}
+.cr-mail input,
+.cr-mail textarea {font-family: inherit; color: var(--cr-mail-text);}
+.cr-mail :focus-visible {outline: 2px solid var(--cr-mail-accent); outline-offset: 2px;}
+
+/* Top bar ------------------------------------------------------------- */
+.cr-mail .cr-mail-topbar {
+    flex: 0 0 auto;
+    height: calc(58px + env(safe-area-inset-top, 0px));
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    padding: env(safe-area-inset-top, 0px) 18px 0;
+    border-bottom: 1px solid var(--cr-mail-border);
+    background: color-mix(in srgb, var(--bcbackground-0, #ffffff) calc(80 * var(--cr-mail-alpha) / 100), transparent);
+    backdrop-filter: blur(8px);
+    -webkit-backdrop-filter: blur(6px);
+}
+.cr-mail .cr-mail-brand {display: flex; align-items: center; gap: 9px; min-width: 0;}
+.cr-mail .cr-mail-brand-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 34px;
+    height: 34px;
+    border-radius: 9px;
+    background: color-mix(in srgb, var(--cr-mail-accent) 16%, transparent);
+    color: var(--cr-mail-accent);
+}
+.cr-mail .cr-mail-brand-name {font-size: 18px; font-weight: 700; letter-spacing: -.01em; white-space: nowrap;}
+.cr-mail .cr-mail-brand-badge {
+    font-size: 10px;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: .07em;
+    padding: 2px 7px;
+    border-radius: 999px;
+    color: var(--cr-mail-accent);
+    background: color-mix(in srgb, var(--cr-mail-accent) 14%, transparent);
+    border: 1px solid color-mix(in srgb, var(--cr-mail-accent) 35%, transparent);
+}
+.cr-mail .cr-mail-top-actions {display: flex; align-items: center; gap: 8px;}
+.cr-mail .cr-mail-refresh-age {font-size: 10.5px; color: var(--cr-mail-muted); white-space: nowrap;}
+.cr-mail .cr-mail-icon-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 34px;
+    height: 34px;
+    border-radius: 9px;
+    color: var(--cr-mail-text-2);
+    transition: background .15s ease, color .15s ease;
+}
+.cr-mail .cr-mail-icon-btn:hover {background: var(--cr-mail-hover); color: var(--cr-mail-text);}
+.cr-mail .cr-mail-icon-btn.is-on {color: var(--cr-mail-star);}
+.cr-mail .cr-mail-icon-btn.cr-mail-danger:hover {color: var(--cr-mail-danger); background: color-mix(in srgb, var(--cr-mail-danger) 13%, transparent);}
+.cr-mail .cr-mail-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 8px 13px;
+    border-radius: 9px;
+    border: 1px solid var(--cr-mail-border);
+    background: var(--cr-mail-surface);
+    font-size: 13px;
+    font-weight: 600;
+    transition: background .15s ease, border-color .15s ease, transform .1s ease;
+}
+.cr-mail .cr-mail-btn:hover {background: var(--cr-mail-hover);}
+.cr-mail .cr-mail-btn > span {display: inline-flex; align-items: center; justify-content: center; line-height: 1;}
+.cr-mail .cr-mail-btn svg {display: block;}
+.cr-mail .cr-mail-btn:active {transform: translateY(1px);}
+.cr-mail .cr-mail-btn-primary {
+    /* The send button wears the theme's "Background Other" surface (background-2) - fill and
+       edge - rather than the link colour, with the theme's text colour on top so it stays
+       readable in both light and dark palettes. */
+    background: var(--bcbackground-2, var(--cr-mail-accent));
+    border-color: var(--bcbackground-2, var(--cr-mail-border));
+    color: var(--bctext-0, #fff);
+}
+.cr-mail .cr-mail-btn-primary:hover {
+    background: color-mix(in srgb, var(--bcbackground-2, var(--cr-mail-accent)) 88%, var(--bctext-0, #000));
+}
+.cr-mail .cr-mail-btn[disabled] {opacity: .55; pointer-events: none;}
+
+/* Three-pane shell ---------------------------------------------------- */
+.cr-mail .cr-mail-shell {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: 232px 380px minmax(0, 1fr);
+}
+.cr-mail .cr-mail-rail {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    min-height: 0;
+    padding: 16px 12px;
+    overflow-y: auto;
+    background: var(--cr-mail-rail);
+    border-right: 1px solid var(--cr-mail-border);
+}
+.cr-mail .cr-mail-compose-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    width: 100%;
+    padding: 12px 14px;
+    border-radius: 11px;
+    background: var(--cr-mail-accent);
+    color: var(--cr-mail-on-accent, #fff);
+    font-size: 14px;
+    font-weight: 700;
+    transition: filter .15s ease, transform .1s ease;
+}
+.cr-mail .cr-mail-compose-btn:hover {filter: brightness(1.07);}
+.cr-mail .cr-mail-compose-btn:active {transform: translateY(1px);}
+.cr-mail .cr-mail-folders {display: flex; flex-direction: column; gap: 2px;}
+.cr-mail .cr-mail-folder {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    padding: 9px 11px;
+    border-radius: 9px;
+    color: var(--cr-mail-text-2);
+    font-size: 13.5px;
+    font-weight: 600;
+    text-align: left;
+    transition: background .15s ease, color .15s ease;
+}
+.cr-mail .cr-mail-folder:hover {background: var(--cr-mail-hover); color: var(--cr-mail-text);}
+.cr-mail .cr-mail-folder.is-active {background: var(--cr-mail-active); color: var(--cr-mail-text);}
+.cr-mail .cr-mail-folder-icon {display: inline-flex; flex: 0 0 auto; color: var(--cr-mail-muted);}
+.cr-mail .cr-mail-folder.is-active .cr-mail-folder-icon {color: var(--cr-mail-accent);}
+.cr-mail .cr-mail-folder-label {flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;}
+.cr-mail .cr-mail-count {
+    flex: 0 0 auto;
+    min-width: 20px;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: var(--cr-mail-accent);
+    color: var(--cr-mail-on-accent, #fff);
+    font-size: 11px;
+    font-weight: 800;
+    text-align: center;
+}
+.cr-mail .cr-mail-rail-section {display: flex; flex-direction: column; gap: 2px; border-top: 1px solid var(--cr-mail-border); padding-top: 12px;}
+.cr-mail .cr-mail-rail-title-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 0 11px 6px;
+}
+.cr-mail .cr-mail-rail-title {
+    flex: 1 1 auto;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-size: 10.5px;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: .08em;
+    color: var(--cr-mail-muted);
+}
+.cr-mail .cr-mail-active-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    flex: 0 0 auto;
+    cursor: pointer;
+    color: var(--cr-mail-muted);
+    font-size: 10.5px;
+    font-weight: 600;
+    text-transform: none;
+    letter-spacing: 0;
+}
+.cr-mail .cr-mail-active-toggle input {
+    appearance: none;
+    -webkit-appearance: none;
+    position: relative;
+    flex: 0 0 auto;
+    width: 22px;
+    height: 12px;
+    margin: 0;
+    border: 0;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--bcborders, #c7cdd1) 75%, transparent);
+    cursor: pointer;
+    transition: background .15s ease;
+}
+.cr-mail .cr-mail-active-toggle input::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--cr-mail-on-accent, #fff);
+    transition: transform .15s ease;
+}
+.cr-mail .cr-mail-active-toggle input:checked {background: var(--cr-mail-accent);}
+.cr-mail .cr-mail-active-toggle input:checked::after {transform: translateX(10px);}
+.cr-mail .cr-mail-active-toggle:hover {color: var(--cr-mail-text-2);}
+.cr-mail .cr-mail-rail-empty {
+    padding: 2px 11px 4px;
+    color: var(--cr-mail-muted);
+    font-size: 11.5px;
+    line-height: 1.4;
+}
+.cr-mail .cr-mail-context {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    width: 100%;
+    padding: 7px 11px;
+    border-radius: 8px;
+    font-size: 12.5px;
+    font-weight: 500;
+    color: var(--cr-mail-text-2);
+    text-align: left;
+}
+.cr-mail .cr-mail-context:hover {background: var(--cr-mail-hover); color: var(--cr-mail-text);}
+.cr-mail .cr-mail-context.is-active {background: var(--cr-mail-active); color: var(--cr-mail-text); font-weight: 700;}
+.cr-mail .cr-mail-context-dot {
+    flex: 0 0 auto;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--cr-mail-context-color, var(--cr-mail-muted));
+}
+.cr-mail .cr-mail-context-label {overflow: hidden; text-overflow: ellipsis; white-space: nowrap;}
+
+/* List pane ----------------------------------------------------------- */
+.cr-mail .cr-mail-listpane {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    border-right: 1px solid var(--cr-mail-border);
+    background: color-mix(in srgb, var(--bcbackground-0, #ffffff) calc(88 * var(--cr-mail-alpha) / 100), transparent);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+}
+.cr-mail .cr-mail-listhead {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 10px 14px 0;
+}
+.cr-mail .cr-mail-rail-toggle {display: none;}
+.cr-mail .cr-mail-search {
+    flex: 1 1 auto;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 32px;
+    margin: 0;
+    padding: 0;
+    border: 0 !important;
+    border-radius: 0;
+    background: transparent !important;
+    box-shadow: none !important;
+    color: var(--cr-mail-muted);
+}
+.cr-mail .cr-mail-search input {
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 32px;
+    margin: 0 !important;
+    padding: 0;
+    border: 0 !important;
+    border-radius: 0 !important;
+    outline: none;
+    background: transparent !important;
+    box-shadow: none !important;
+    font-size: 13.5px;
+}
+.cr-mail .cr-mail-search input::placeholder {color: var(--cr-mail-muted);}
+.cr-mail .cr-mail-list-title {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 16px 10px;
+    min-height: 30px;
+    border-bottom: 1px solid var(--cr-mail-border);
+}
+.cr-mail .cr-mail-title-text {font-size: 16px; font-weight: 750;}
+.cr-mail .cr-mail-title-count {font-size: 12px; font-weight: 700; color: var(--cr-mail-muted);}
+.cr-mail .cr-mail-list-title-actions {display: flex; align-items: center; gap: 5px; margin-left: auto;}
+.cr-mail .cr-mail-title-refresh {width: 27px; height: 27px;}
+.cr-mail .cr-mail-list-title .cr-mail-spinner {margin-left: 6px;}
+.cr-mail .cr-mail-title-chip svg,
+.cr-mail .cr-mail-recipient-chip button svg,
+.cr-mail .cr-mail-attachment-chip button svg {display: block;}
+.cr-mail .cr-mail-title-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    max-width: 55%;
+    padding: 2px 9px;
+    border-radius: 999px;
+    background: var(--cr-mail-active);
+    color: var(--cr-mail-accent);
+    font-size: 11.5px;
+    font-weight: 700;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.cr-mail .cr-mail-list {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+}
+/* Inbox groupings: unread, then the past seven days, then everything older. */
+.cr-mail .cr-mail-section {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 16px 6px;
+    background: color-mix(in srgb, var(--cr-mail-bg) 94%, transparent);
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+    border-bottom: 1px solid color-mix(in srgb, var(--cr-mail-border) 70%, transparent);
+    pointer-events: none;
+}
+.cr-mail .cr-mail-section-label {
+    font-size: 10.5px;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: .08em;
+    color: var(--cr-mail-muted);
+}
+.cr-mail .cr-mail-section-count {
+    min-width: 18px;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: var(--cr-mail-surface-2);
+    color: var(--cr-mail-text-2);
+    font-size: 10.5px;
+    font-weight: 800;
+    text-align: center;
+}
+.cr-mail .cr-mail-section-unread .cr-mail-section-label {color: var(--cr-mail-accent);}
+.cr-mail .cr-mail-section-unread .cr-mail-section-count {background: var(--cr-mail-accent); color: var(--cr-mail-on-accent, #fff);}
+.cr-mail .cr-mail-section-unread {
+    background: color-mix(in srgb, color-mix(in srgb, var(--cr-mail-accent) 10%, var(--cr-mail-bg)) 94%, transparent);
+}
+.cr-mail .cr-mail-list-more {display: flex; align-items: center; justify-content: center; gap: 8px; padding: 14px; color: var(--cr-mail-muted); font-size: 12px;}
+.cr-mail .cr-mail-list-more .cr-mail-spinner {margin-left: 0;}
+.cr-mail .cr-mail-row {
+    position: relative;
+    display: flex;
+    align-items: flex-start;
+    gap: 11px;
+    padding: 12px 40px 12px 16px;
+    border-bottom: 1px solid color-mix(in srgb, var(--cr-mail-border) 55%, transparent);
+    cursor: pointer;
+    transition: background .12s ease;
+}
+.cr-mail .cr-mail-row:hover {background: var(--cr-mail-hover);}
+.cr-mail .cr-mail-row.is-active {background: var(--cr-mail-active); box-shadow: inset 3px 0 0 var(--cr-mail-accent);}
+.cr-mail .cr-mail-row.is-unread {background: color-mix(in srgb, var(--cr-mail-accent) 5%, transparent);}
+.cr-mail .cr-mail-row.is-unread.is-active {background: var(--cr-mail-active);}
+.cr-mail .cr-mail-row-main {flex: 1 1 auto; min-width: 0;}
+.cr-mail .cr-mail-row-top {display: flex; align-items: baseline; gap: 8px;}
+.cr-mail .cr-mail-row-name {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 13.5px;
+    font-weight: 600;
+    color: var(--cr-mail-text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.cr-mail .cr-mail-row.is-unread .cr-mail-row-name {font-weight: 800;}
+.cr-mail .cr-mail-row-name-text {min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;}
+.cr-mail .cr-mail-unread-dot {flex: 0 0 auto; width: 7px; height: 7px; border-radius: 50%; background: var(--cr-mail-accent);}
+.cr-mail .cr-mail-row-time {flex: 0 0 auto; font-size: 11.5px; font-weight: 600; color: var(--cr-mail-muted);}
+.cr-mail .cr-mail-row.is-unread .cr-mail-row-time {color: var(--cr-mail-accent);}
+.cr-mail .cr-mail-row-subject {
+    margin-top: 2px;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--cr-mail-text-2);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.cr-mail .cr-mail-row.is-unread .cr-mail-row-subject {color: var(--cr-mail-text); font-weight: 700;}
+.cr-mail .cr-mail-row-preview {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    margin-top: 3px;
+    font-size: 12px;
+    color: var(--cr-mail-muted);
+    overflow: hidden;
+}
+.cr-mail .cr-mail-row-preview > span:last-child {overflow: hidden; text-overflow: ellipsis; white-space: nowrap;}
+.cr-mail .cr-mail-row-attach {display: inline-flex; flex: 0 0 auto; color: var(--cr-mail-muted);}
+.cr-mail .cr-mail-row-count {
+    flex: 0 0 auto;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: var(--cr-mail-surface-2);
+    color: var(--cr-mail-text-2);
+    font-size: 10.5px;
+    font-weight: 800;
+}
+.cr-mail .cr-mail-star {
+    position: absolute;
+    top: 10px;
+    right: 10px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    border-radius: 8px;
+    color: var(--cr-mail-muted);
+    opacity: .6;
+    transition: background .15s ease, color .15s ease, opacity .15s ease;
+}
+.cr-mail .cr-mail-row:hover .cr-mail-star,
+.cr-mail .cr-mail-star.is-on {opacity: 1;}
+.cr-mail .cr-mail-star:hover {background: var(--cr-mail-hover);}
+.cr-mail .cr-mail-star.is-on {color: var(--cr-mail-star);}
+
+/* Reading pane -------------------------------------------------------- */
+.cr-mail .cr-mail-reader {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    background: transparent;
+}
+.cr-mail .cr-mail-reader-head {
+    flex: 0 0 auto;
+    padding: 14px 28px 14px 22px;
+    border-bottom: 1px solid var(--cr-mail-border);
+    background: color-mix(in srgb, var(--bcbackground-0, #ffffff) calc(90 * var(--cr-mail-alpha) / 100), transparent);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+}
+.cr-mail .cr-mail-reader-topline {display: flex; align-items: center; gap: 8px; flex-wrap: wrap;}
+.cr-mail .cr-mail-back-list {display: none;}
+.cr-mail .cr-mail-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 9px;
+    border-radius: 999px;
+    background: var(--cr-mail-active);
+    color: var(--cr-mail-accent);
+    font-size: 11.5px;
+    font-weight: 700;
+}
+.cr-mail .cr-mail-chip.is-quiet {background: var(--cr-mail-surface-2); color: var(--cr-mail-text-2);}
+.cr-mail .cr-mail-chip.has-course-color {
+    background: color-mix(in srgb, var(--cr-mail-context-color) 16%, transparent);
+    border: 1px solid color-mix(in srgb, var(--cr-mail-context-color) 42%, transparent);
+    color: var(--cr-mail-text);
+}
+.cr-mail .cr-mail-chip-dot {
+    flex: 0 0 auto;
+    align-self: center;
+    display: block;
+    width: 7px;
+    height: 7px;
+    margin: 0;
+    border-radius: 50%;
+    background: var(--cr-mail-context-color);
+}
+.cr-mail .cr-mail-reader-actions {display: flex; align-items: center; gap: 2px; margin-left: auto;}
+.cr-mail .cr-mail-confirm {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 4px 3px 10px;
+    border-radius: 9px;
+    background: color-mix(in srgb, var(--cr-mail-danger) 12%, transparent);
+    color: var(--cr-mail-text);
+    font-size: 12px;
+    font-weight: 700;
+}
+.cr-mail .cr-mail-confirm-yes,
+.cr-mail .cr-mail-confirm-no {
+    padding: 3px 8px;
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: 700;
+}
+.cr-mail .cr-mail-confirm-yes {background: var(--cr-mail-danger); color: #fff;}
+.cr-mail .cr-mail-confirm-no {background: var(--cr-mail-surface); color: var(--cr-mail-text-2);}
+.cr-mail .cr-mail-reader-subject-row {
+    display: flex;
+    align-items: flex-start;
+    flex-wrap: wrap;
+    gap: 8px 10px;
+    min-width: 0;
+}
+.cr-mail .cr-mail-reader-subject {
+    flex: 1 1 220px;
+    min-width: 0;
+    margin: 0 0 4px;
+    font-size: 21px;
+    line-height: 1.25;
+    font-weight: 750;
+    letter-spacing: -.01em;
+    overflow-wrap: anywhere;
+}
+.cr-mail .cr-mail-reader-people {display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; color: var(--cr-mail-muted); font-size: 12.5px;}
+.cr-mail .cr-mail-avatar-stack {display: inline-flex; flex: 0 0 auto;}
+.cr-mail .cr-mail-avatar-stack .cr-mail-avatar {width: 24px; height: 24px; font-size: 9.5px; border: 2px solid var(--cr-mail-bg); margin-left: -7px;}
+.cr-mail .cr-mail-avatar-stack .cr-mail-avatar:first-child {margin-left: 0;}
+.cr-mail .cr-mail-reader-names {min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;}
+.cr-mail .cr-mail-reader-total {flex: 0 0 auto; margin-left: auto;}
+.cr-mail .cr-mail-thread {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 20px 36px 8px 22px;
+    scrollbar-gutter: stable;
+}
+.cr-mail .cr-mail-msg {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    padding: 0 0 18px;
+    max-width: 920px;
+}
+.cr-mail .cr-mail-msg-content {
+    flex: 1 1 auto;
+    min-width: 0;
+    padding: 12px 15px;
+    border: 1px solid var(--cr-mail-border);
+    border-radius: 11px;
+    background: color-mix(in srgb, var(--bcbackground-0, #ffffff) calc(92 * var(--cr-mail-alpha) / 100), transparent);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+}
+.cr-mail .cr-mail-msg-head {display: flex; flex-direction: column; align-items: flex-start; gap: 1px; margin-bottom: 6px;}
+.cr-mail .cr-mail-msg-head-line {display: flex; align-items: baseline; flex-wrap: wrap; gap: 7px; min-width: 0;}
+.cr-mail .cr-mail-msg-author {font-size: 13.5px; font-weight: 750;}
+.cr-mail .cr-mail-msg-author-context {font-size: 10.5px; line-height: 1.25; color: var(--cr-mail-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%;}
+.cr-mail .cr-mail-msg-head time {font-size: 10.5px; color: var(--cr-mail-muted); white-space: nowrap;}
+.cr-mail .cr-mail-msg-you {
+    padding: 0 6px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--cr-mail-accent) 14%, transparent);
+    color: var(--cr-mail-accent);
+    font-size: 9.5px;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: .05em;
+}
+/* Keyword hits from the search box. The tint is the theme's link colour (--cr-mail-accent
+   is --bclinks), kept translucent so message text stays readable on both palettes. */
+.cr-mail mark.cr-mail-hit {
+    /* A plain highlighter stroke: flat tint in the theme's link colour, square corners,
+       no border. Strength is the alpha - raise it for a heavier mark. */
+    background: color-mix(in srgb, var(--cr-mail-accent) 50%, transparent);
+    color: inherit;
+    border-radius: 0;
+    padding: 0 2px;
+}
+.cr-mail .cr-mail-msg-body {
+    font-size: 14px;
+    line-height: 1.6;
+    color: var(--cr-mail-text);
+    overflow-wrap: anywhere;
+}
+.cr-mail .cr-mail-msg-body p {margin: 0 0 10px;}
+.cr-mail .cr-mail-msg-body p:last-child {margin-bottom: 0;}
+.cr-mail .cr-mail-msg-body a {color: var(--cr-mail-accent); text-decoration: underline;}
+.cr-mail .cr-mail-msg-body img {max-width: 100%; height: auto; border-radius: 8px;}
+.cr-mail .cr-mail-msg-body ul,
+.cr-mail .cr-mail-msg-body ol {margin: 0 0 10px; padding-left: 22px;}
+.cr-mail .cr-mail-msg-body blockquote {
+    margin: 8px 0;
+    padding: 4px 0 4px 12px;
+    border-left: 3px solid var(--cr-mail-border);
+    color: var(--cr-mail-text-2);
+}
+.cr-mail .cr-mail-msg-body pre {
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: var(--cr-mail-surface-2);
+    overflow-x: auto;
+}
+.cr-mail .cr-mail-msg-body table {max-width: 100%; border-collapse: collapse;}
+.cr-mail .cr-mail-msg-body td,
+.cr-mail .cr-mail-msg-body th {padding: 4px 8px; border: 1px solid var(--cr-mail-border);}
+.cr-mail .cr-mail-msg.is-generated {
+    display: block;
+    margin: 0 auto 16px;
+    padding: 6px 12px;
+    width: fit-content;
+    max-width: 90%;
+    border-radius: 999px;
+    background: var(--cr-mail-surface-2);
+    color: var(--cr-mail-muted);
+    font-size: 11.5px;
+    text-align: center;
+}
+.cr-mail .cr-mail-msg.is-generated .cr-mail-msg-body {display: inline; font-size: 11.5px; color: inherit;}
+.cr-mail .cr-mail-forward {
+    margin-top: 10px;
+    padding: 10px 12px;
+    border-left: 3px solid var(--cr-mail-border);
+    border-radius: 0 8px 8px 0;
+    background: var(--cr-mail-surface);
+}
+.cr-mail .cr-mail-forward-head {margin-bottom: 6px; font-size: 11.5px; color: var(--cr-mail-muted);}
+.cr-mail .cr-mail-attachments {display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px;}
+.cr-mail .cr-mail-attachment {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    max-width: 100%;
+    padding: 7px 11px;
+    border-radius: 9px;
+    border: 1px solid var(--cr-mail-border);
+    background: var(--cr-mail-surface);
+    color: var(--cr-mail-text);
+    font-size: 12.5px;
+    font-weight: 600;
+    text-decoration: none;
+}
+.cr-mail .cr-mail-attachment:hover {background: var(--cr-mail-hover);}
+.cr-mail .cr-mail-attachment.is-disabled {opacity: .6;}
+.cr-mail .cr-mail-attachment-icon {display: inline-flex; color: var(--cr-mail-muted);}
+.cr-mail .cr-mail-attachment-name {overflow: hidden; text-overflow: ellipsis; white-space: nowrap;}
+.cr-mail .cr-mail-attachment-size {flex: 0 0 auto; color: var(--cr-mail-muted); font-size: 11px; font-weight: 500;}
+.cr-mail .cr-mail-media {display: flex; flex-wrap: wrap; align-items: center; gap: 9px; margin-top: 10px; color: var(--cr-mail-muted); font-size: 11.5px;}
+.cr-mail .cr-mail-media audio,
+.cr-mail .cr-mail-media video {max-width: min(100%, 420px); border-radius: 9px;}
+.cr-mail .cr-mail-reply {
+    flex: 0 0 auto;
+    width: calc(100% - 44px);
+    max-width: 920px;
+    margin: 0 22px 18px;
+    padding: 12px 14px;
+    border: 1px solid var(--cr-mail-border);
+    border-radius: 12px;
+    background: color-mix(in srgb, var(--bcbackground-0, #ffffff) calc(92 * var(--cr-mail-alpha) / 100), transparent);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+}
+.cr-mail .cr-mail-reply-head {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    margin-bottom: 8px;
+    color: var(--cr-mail-muted);
+    font-size: 12px;
+    font-weight: 600;
+}
+.cr-mail .cr-mail-reply-to {display: flex; flex-direction: column; gap: 6px; margin-bottom: 8px;}
+.cr-mail .cr-mail-reply-to-label {
+    font-size: 10px;
+    font-weight: 800;
+    letter-spacing: .06em;
+    text-transform: uppercase;
+    color: var(--cr-mail-muted);
+}
+.cr-mail .cr-mail-reply-chips {display: flex; flex-wrap: wrap; gap: 5px;}
+.cr-mail .cr-mail-reply-chips .cr-mail-recipient-chip {padding: 2px 4px 2px 3px; font-size: 11.5px;}
+.cr-mail .cr-mail-reply-chips .cr-mail-avatar.is-chip {width: 20px; height: 20px; font-size: 8.5px;}
+.cr-mail .cr-mail-reply-search {position: relative;}
+.cr-mail .cr-mail-reply-search input {
+    width: 100%;
+    height: 30px;
+    padding: 0 9px;
+    border: 1px solid var(--cr-mail-border);
+    border-radius: 8px;
+    background: var(--cr-mail-surface-2);
+    font-size: 12.5px;
+    outline: none;
+}
+.cr-mail .cr-mail-reply-search input:focus {border-color: var(--cr-mail-accent);}
+.cr-mail .cr-mail-reply .cr-mail-suggest {max-height: 180px;}
+.cr-mail .cr-mail-reply textarea {
+    width: 100%;
+    min-height: 76px;
+    max-height: 220px;
+    padding: 10px 12px;
+    border: 1px solid var(--cr-mail-border);
+    border-radius: 9px;
+    background: var(--cr-mail-bg);
+    font-size: 13.5px;
+    line-height: 1.5;
+    resize: vertical;
+    outline: none;
+}
+.cr-mail .cr-mail-reply textarea:focus {border-color: var(--cr-mail-accent);}
+.cr-mail .cr-mail-reply-actions {display: flex; align-items: center; gap: 10px; margin-top: 9px;}
+.cr-mail .cr-mail-kbd-hint {margin-left: auto; color: var(--cr-mail-muted); font-size: 11px;}
+.cr-mail .cr-mail-reader-empty {
+    flex: 0 1 auto;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 9px;
+    max-width: min(500px, calc(100% - 48px));
+    margin: auto;
+    padding: 40px 46px;
+    border-radius: 16px;
+    background: color-mix(in srgb, var(--bcbackground-0, #ffffff) calc(90 * var(--cr-mail-alpha) / 100), transparent);
+    border: 1px solid var(--cr-mail-border);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    text-align: center;
+    color: var(--cr-mail-muted);
+}
+.cr-mail .cr-mail-reader-empty-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 84px;
+    height: 84px;
+    margin-bottom: 4px;
+    border-radius: 50%;
+    background: var(--cr-mail-surface-2);
+    color: var(--cr-mail-accent);
+}
+.cr-mail .cr-mail-reader-empty p {max-width: 320px; margin: 0; font-size: 13px; line-height: 1.5;}
+.cr-mail .cr-mail-reader-empty .cr-mail-btn {margin-top: 4px;}
+
+/* Shared bits --------------------------------------------------------- */
+.cr-mail .cr-mail-avatar {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+    overflow: hidden;
+    background: var(--cr-mail-avatar-bg, #2f5d8a);
+    color: #fff;
+    font-size: 12px;
+    font-weight: 800;
+    letter-spacing: .02em;
+    user-select: none;
+}
+.cr-mail .cr-mail-avatar img {width: 100%; height: 100%; object-fit: cover; display: block;}
+.cr-mail .cr-mail-avatar.is-small {width: 30px; height: 30px; font-size: 10.5px;}
+.cr-mail .cr-mail-avatar.is-more {background: var(--cr-mail-surface-2); color: var(--cr-mail-text-2); font-size: 10px; font-weight: 700;}
+.cr-mail .cr-mail-load-more {
+    display: block;
+    width: calc(100% - 32px);
+    margin: 12px 16px 18px;
+    padding: 10px 14px;
+    border-radius: 9px;
+    border: 1px solid var(--cr-mail-border);
+    background: var(--cr-mail-surface);
+    color: var(--cr-mail-text-2);
+    font-size: 12.5px;
+    font-weight: 650;
+    text-align: center;
+}
+.cr-mail .cr-mail-load-more:hover {background: var(--cr-mail-hover); color: var(--cr-mail-text);}
+.cr-mail .cr-mail-empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 46px 24px;
+    text-align: center;
+    color: var(--cr-mail-muted);
+}
+.cr-mail .cr-mail-empty-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 58px;
+    height: 58px;
+    border-radius: 50%;
+    background: var(--cr-mail-surface-2);
+    color: var(--cr-mail-muted);
+}
+.cr-mail .cr-mail-empty-title {font-size: 14px; font-weight: 750; color: var(--cr-mail-text);}
+.cr-mail .cr-mail-empty p {max-width: 290px; margin: 0; font-size: 12.5px; line-height: 1.5;}
+.cr-mail .cr-mail-empty .cr-mail-btn {margin-top: 4px;}
+.cr-mail .cr-mail-spinner {
+    width: 15px;
+    height: 15px;
+    margin-left: auto;
+    border-radius: 50%;
+    border: 2px solid color-mix(in srgb, var(--cr-mail-text) 18%, transparent);
+    border-top-color: var(--cr-mail-accent);
+    animation: cr-mail-spin .7s linear infinite;
+}
+@keyframes cr-mail-spin {to {transform: rotate(360deg);}}
+.cr-mail .cr-mail-sk {
+    display: block;
+    border-radius: 6px;
+    background: linear-gradient(90deg,
+        var(--cr-mail-surface-2) 0%,
+        color-mix(in srgb, var(--cr-mail-text) 10%, transparent) 50%,
+        var(--cr-mail-surface-2) 100%);
+    background-size: 220% 100%;
+    animation: cr-mail-shimmer 1.25s ease-in-out infinite;
+}
+.cr-mail .cr-mail-sk-avatar {width: 34px; height: 34px; border-radius: 50%; flex: 0 0 auto;}
+.cr-mail .cr-mail-sk-line {height: 11px; margin-bottom: 7px;}
+@keyframes cr-mail-shimmer {0% {background-position: 140% 0;}100% {background-position: -40% 0;}}
+.cr-mail .cr-mail-row-skeleton {pointer-events: none;}
+.cr-mail .cr-mail-toasts {
+    position: absolute;
+    left: 50%;
+    bottom: 22px;
+    transform: translateX(-50%);
+    z-index: 20;
+    pointer-events: none;
+    max-width: min(90vw, 480px);
+}
+.cr-mail .cr-mail-toast {
+    padding: 10px 16px;
+    border-radius: 10px;
+    background: #1f2430;
+    color: #fff;
+    font-size: 13px;
+    font-weight: 600;
+    text-align: center;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, .3);
+    animation: cr-mail-toast-in .18s ease;
+}
+.cr-mail .cr-mail-toast.is-error {background: #8f2430;}
+@keyframes cr-mail-toast-in {from {opacity: 0; transform: translateY(6px);}to {opacity: 1; transform: none;}}
+
+/* Compose modal ------------------------------------------------------- */
+.cr-mail .cr-mail-modal-host {position: absolute; inset: 0; z-index: 12; pointer-events: none;}
+.cr-mail .cr-mail-modal-host:empty {display: none;}
+.cr-mail .cr-mail-modal-backdrop {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+    background: rgba(8, 10, 14, .58);
+    backdrop-filter: blur(3px);
+    pointer-events: auto;
+}
+.cr-mail .cr-mail-modal {
+    display: flex;
+    flex-direction: column;
+    width: min(660px, 100%);
+    /* dvh tracks a collapsing mobile browser bar, so the dialog never sits taller than
+       the visible area; vh is the fallback for browsers without dvh. */
+    max-height: min(86vh, 760px);
+    max-height: min(86dvh, 760px);
+    border-radius: 14px;
+    background: color-mix(in srgb, var(--bcbackground-0, #ffffff) calc(92 * var(--cr-mail-alpha) / 100), transparent);
+    color: var(--cr-mail-text);
+    border: 1px solid var(--cr-mail-border);
+    backdrop-filter: blur(24px);
+    -webkit-backdrop-filter: blur(24px);
+    box-shadow: 0 24px 70px rgba(0, 0, 0, .45);
+    overflow: hidden;
+}
+.cr-mail .cr-mail-modal-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+    padding: 14px 18px;
+    border-bottom: 1px solid var(--cr-mail-border);
+    /* The header and footer keep their size; only the middle scrolls. */
+    flex: 0 0 auto;
+}
+/* Everything between header and footer. min-height:0 is what lets a flex child actually
+   shrink below its content, which is the whole reason the attachments used to overflow. */
+.cr-mail .cr-mail-modal-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+}
+.cr-mail .cr-mail-modal-head h2 {margin: 0; font-size: 16px; font-weight: 750;}
+.cr-mail .cr-mail-field {display: flex; flex-direction: column; gap: 6px; padding: 10px 18px; border-bottom: 1px solid var(--cr-mail-border);}
+.cr-mail .cr-mail-field-label {font-size: 11px; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; color: var(--cr-mail-muted);}
+.cr-mail .cr-mail-field input,
+.cr-mail .cr-mail-field textarea {
+    width: 100%;
+    border: 0;
+    outline: none;
+    background: transparent;
+    font-size: 14px;
+}
+.cr-mail .cr-mail-to-field {position: relative;}
+.cr-mail .cr-mail-recipient-chips {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 7px;
+}
+.cr-mail .cr-mail-recipient-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 100%;
+    padding: 3px 5px 3px 4px;
+    border: 1px solid var(--cr-mail-border);
+    border-radius: 999px;
+    background: var(--cr-mail-surface-2);
+    color: var(--cr-mail-text);
+    font-size: 12px;
+    font-weight: 650;
+}
+.cr-mail .cr-mail-recipient-chip .cr-mail-avatar.is-chip {width: 22px; height: 22px; font-size: 9px;}
+.cr-mail .cr-mail-recipient-chip-name {min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;}
+.cr-mail .cr-mail-recipient-chip button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    width: 24px;
+    height: 24px;
+    margin-left: 1px;
+    padding: 0;
+    border-radius: 50%;
+    color: var(--cr-mail-text-2);
+    font-size: 13px;
+    line-height: 1;
+}
+.cr-mail .cr-mail-recipient-chip button:hover {background: color-mix(in srgb, var(--cr-mail-text) 12%, transparent);}
+.cr-mail .cr-mail-recipient-search {position: relative;}
+.cr-mail .cr-mail-recipient-search input {
+    width: 100%;
+    height: 34px;
+    padding: 0 10px;
+    border: 1px solid var(--cr-mail-border);
+    border-radius: 8px;
+    background: var(--cr-mail-surface-2);
+    font-size: 13.5px;
+    outline: none;
+}
+.cr-mail .cr-mail-recipient-search input:focus {border-color: var(--cr-mail-accent);}
+.cr-mail .cr-mail-suggest {
+    position: absolute;
+    top: calc(100% + 6px);
+    left: 0;
+    right: 0;
+    z-index: 2;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-start;
+    max-height: 240px;
+    overflow-y: auto;
+    padding: 5px;
+    border-radius: 10px;
+    background: var(--cr-mail-bg);
+    border: 1px solid var(--cr-mail-border);
+}
+.cr-mail .cr-mail-suggest.is-empty {display: block; position: static; padding: 8px 2px 0; border: 0; background: transparent; color: var(--cr-mail-muted); font-size: 12px;}
+.cr-mail .cr-mail-suggest.is-empty:empty {display: none;}
+.cr-mail .cr-mail-suggest-item {
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 9px;
+    width: 100%;
+    min-height: 44px;
+    padding: 6px 8px;
+    border-radius: 8px;
+    text-align: left;
+}
+.cr-mail .cr-mail-suggest-item:hover {background: var(--cr-mail-hover);}
+.cr-mail .cr-mail-suggest-main {display: flex; flex-direction: column; justify-content: center; gap: 1px; min-width: 0; line-height: 1.25;}
+.cr-mail .cr-mail-suggest-name {font-size: 13px; line-height: 1.3; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;}
+.cr-mail .cr-mail-pronouns {margin-left: 5px; font-size: 10px; font-weight: 600; color: var(--cr-mail-muted);}
+.cr-mail .cr-mail-suggest-hint {font-size: 11px; line-height: 1.3; color: var(--cr-mail-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;}
+.cr-mail .cr-mail-context-select-row {display: flex; align-items: center; gap: 8px; min-height: 34px;}
+.cr-mail .cr-mail-locked-value {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 34px;
+    padding: 0 10px;
+    border: 1px solid var(--cr-mail-border);
+    border-radius: 8px;
+    background: var(--cr-mail-surface-2);
+    color: var(--cr-mail-text-2);
+    font-size: 13.5px;
+}
+.cr-mail .cr-mail-subject-field input[readonly] {color: var(--cr-mail-text-2); cursor: default;}
+.cr-mail .cr-mail-context-color-dot {
+    flex: 0 0 auto;
+    align-self: center;
+    display: block;
+    width: 10px;
+    height: 10px;
+    margin: 0;
+    border-radius: 50%;
+    background: var(--cr-mail-context-color, var(--cr-mail-muted));
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--cr-mail-text) 18%, transparent);
+}
+.cr-mail .cr-mail-select {
+    flex: 1 1 auto;
+    min-width: 0;
+    width: 100%;
+    height: 34px;
+    margin: 0 !important;
+    padding: 0 10px;
+    border: 1px solid var(--cr-mail-border);
+    border-radius: 8px;
+    background: var(--cr-mail-surface-2);
+    color: var(--cr-mail-text);
+    font-family: inherit;
+    font-size: 13.5px;
+    outline: none;
+}
+.cr-mail .cr-mail-select:focus {border-color: var(--cr-mail-accent);}
+.cr-mail .cr-mail-subject-field input {height: 26px; font-size: 15px; font-weight: 600;}
+.cr-mail .cr-mail-body-field {flex: 1 1 auto; min-height: 0; border-bottom: 0;}
+.cr-mail .cr-mail-body-field textarea {
+    flex: 1 1 auto;
+    min-height: 145px;
+    resize: vertical;
+    line-height: 1.55;
+    font-size: 14px;
+}
+.cr-mail .cr-mail-attachment-field {gap: 0; border-bottom: 0;}
+.cr-mail .cr-mail-attachment-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+}
+.cr-mail .cr-mail-attach-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 27px;
+    padding: 0 9px;
+    border: 1px solid var(--cr-mail-border);
+    border-radius: 8px;
+    background: var(--cr-mail-surface-2);
+    color: var(--cr-mail-text-2);
+    font-size: 11.5px;
+    font-weight: 650;
+}
+.cr-mail .cr-mail-attach-btn:hover {color: var(--cr-mail-text); background: var(--cr-mail-hover);}
+.cr-mail .cr-mail-attachment-list {display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px;}
+.cr-mail .cr-mail-attachment-list:empty {margin-top: 0;}
+.cr-mail .cr-mail-attachment-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    max-width: 100%;
+    padding: 4px 6px;
+    border: 1px solid var(--cr-mail-border);
+    border-radius: 999px;
+    background: var(--cr-mail-surface-2);
+    color: var(--cr-mail-text-2);
+    font-size: 11.5px;
+}
+.cr-mail .cr-mail-attachment-chip-name {min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--cr-mail-text); font-weight: 600;}
+.cr-mail .cr-mail-attachment-chip-size {flex: 0 0 auto; color: var(--cr-mail-muted);}
+.cr-mail .cr-mail-attachment-chip-status {flex: 0 0 auto; color: var(--cr-mail-accent);}
+.cr-mail .cr-mail-attachment-chip.is-error .cr-mail-attachment-chip-status {color: var(--cr-mail-danger-text);}
+.cr-mail .cr-mail-attachment-chip button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    width: 22px;
+    height: 22px;
+    margin-left: 1px;
+    padding: 0;
+    border-radius: 50%;
+    color: var(--cr-mail-text-2);
+    font-size: 12px;
+    line-height: 1;
+}
+.cr-mail .cr-mail-attachment-chip button:hover {background: var(--cr-mail-hover);}
+.cr-mail .cr-mail-individual-toggle {flex: 1 1 260px; line-height: 1.3;}
+.cr-mail .cr-mail-checkbox-spacer {flex: 1 1 260px;}
+.cr-mail .cr-mail-form-error {
+    margin: 0 18px 4px;
+    padding: 8px 11px;
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--cr-mail-danger) 13%, transparent);
+    color: var(--cr-mail-danger-text);
+    font-size: 12.5px;
+    font-weight: 650;
+}
+.cr-mail .cr-mail-discard {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    color: var(--cr-mail-text);
+}
+.cr-mail .cr-mail-modal-head .cr-mail-discard-inline {
+    margin-left: auto;
+    padding: 4px 4px 4px 10px;
+    font-size: 12px;
+    gap: 6px;
+}
+.cr-mail .cr-mail-discard-inline .cr-mail-discard-buttons {margin-left: 0; gap: 5px;}
+.cr-mail .cr-mail-discard-inline .cr-mail-btn {padding: 5px 9px; font-size: 11.5px;}
+.cr-mail .cr-mail-discard-buttons {display: inline-flex; align-items: center; gap: 6px; margin-left: auto;}
+.cr-mail .cr-mail-btn-danger {background: var(--cr-mail-danger); border-color: transparent; color: #fff;}
+.cr-mail .cr-mail-btn-danger:hover {background: color-mix(in srgb, var(--cr-mail-danger) 85%, #000);}
+.cr-mail .cr-mail-modal-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 18px 14px;
+    border-top: 1px solid var(--cr-mail-border);
+    flex-wrap: wrap;
+    /* The buttons never scroll out of reach, however long the draft gets. */
+    flex: 0 0 auto;
+}
+.cr-mail .cr-mail-checkbox {display: inline-flex; align-items: center; gap: 7px; color: var(--cr-mail-text-2); font-size: 12.5px; cursor: pointer;}
+.cr-mail .cr-mail-checkbox input {width: 14px; height: 14px; accent-color: var(--cr-mail-accent);}
+.cr-mail .cr-mail-modal-buttons {display: flex; align-items: center; gap: 8px; margin-left: auto;}
+
+/* Scrollbars keep the panes from looking like they are melting together */
+.cr-mail .cr-mail-list,
+.cr-mail .cr-mail-thread,
+.cr-mail .cr-mail-rail,
+.cr-mail .cr-mail-suggest {scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--cr-mail-text) 24%, transparent) transparent;}
+.cr-mail .cr-mail-list::-webkit-scrollbar,
+.cr-mail .cr-mail-thread::-webkit-scrollbar,
+.cr-mail .cr-mail-rail::-webkit-scrollbar,
+.cr-mail .cr-mail-suggest::-webkit-scrollbar {width: 9px;}
+.cr-mail .cr-mail-list::-webkit-scrollbar-thumb,
+.cr-mail .cr-mail-thread::-webkit-scrollbar-thumb,
+.cr-mail .cr-mail-rail::-webkit-scrollbar-thumb,
+.cr-mail .cr-mail-suggest::-webkit-scrollbar-thumb {
+    border: 3px solid transparent;
+    background-clip: content-box;
+    border-radius: 999px;
+    background-color: color-mix(in srgb, var(--cr-mail-text) 24%, transparent);
+}
+
+/* Narrow windows: rail becomes a drawer, list and reader swap places */
+@media (max-width: 1080px) {
+    .cr-mail .cr-mail-shell {grid-template-columns: 204px 330px minmax(0, 1fr);}
+    .cr-mail .cr-mail-reply {width: calc(100% - 28px); margin: 0 14px 14px;}
+    .cr-mail .cr-mail-thread {padding: 18px 26px 6px 16px;}
+    .cr-mail .cr-mail-reader-head {padding: 12px 24px 12px 16px;}
+}
+@media (max-width: 880px) {
+    .cr-mail .cr-mail-shell {grid-template-columns: minmax(0, 1fr); position: relative;}
+    .cr-mail .cr-mail-rail {
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        left: 0;
+        z-index: 6;
+        width: 248px;
+        display: none;
+        box-shadow: 14px 0 34px rgba(0, 0, 0, .28);
+    }
+    .cr-mail.cr-mail-rail-open .cr-mail-rail {display: flex;}
+    .cr-mail .cr-mail-rail-toggle {display: inline-flex;}
+    .cr-mail .cr-mail-listpane {border-right: 0;}
+    .cr-mail .cr-mail-reader {display: none;}
+    .cr-mail.cr-mail-mobile-reader .cr-mail-listpane {display: none;}
+    .cr-mail.cr-mail-mobile-reader .cr-mail-reader {display: flex;}
+    .cr-mail.cr-mail-mobile-reader .cr-mail-back-list {display: inline-flex;}
+    .cr-mail .cr-mail-brand-name {font-size: 16px;}
+    .cr-mail .cr-mail-topbar {padding: env(safe-area-inset-top, 0px) 12px 0;}
+    .cr-mail .cr-mail-back-btn span:last-child {display: none;}
+    .cr-mail .cr-mail-back-btn {padding: 8px 10px;}
+}
+@media (max-width: 560px) {
+    .cr-mail .cr-mail-brand-badge {display: none;}
+    .cr-mail .cr-mail-reader-subject {font-size: 18px;}
+    .cr-mail .cr-mail-modal-backdrop {padding: 8px;}
+    .cr-mail .cr-mail-modal {max-height: 94vh; border-radius: 12px;}
+    .cr-mail .cr-mail-modal-foot {flex-direction: column; align-items: stretch;}
+    .cr-mail .cr-mail-modal-buttons {justify-content: flex-end;}
+    .cr-mail .cr-mail-kbd-hint {display: none;}
+}
+@media (prefers-reduced-motion: reduce) {
+    .cr-mail .cr-mail-spinner {animation: none;}
+    .cr-mail .cr-mail-sk {animation: none;}
+    .cr-mail .cr-mail-thread {scroll-behavior: auto;}
+    .cr-mail .cr-mail-toast {animation: none;}
+}
+
+
+/* Canvas Mail's own animation set: the page-wide entrance deliberately skips the
+   overlay, so mirror the user's animation choice inside the mail client. */
+/* Animate position only, never opacity: Chrome pauses animations in occluded
+   tabs, and an opacity animation stuck at frame 0 would hide the whole client. */
+@keyframes cr-mail-pane-enter {
+    from {opacity: 0; transform: translateY(5px);}
+    to {opacity: 1; transform: none;}
+}
+@keyframes cr-mail-modal-in {
+    from {transform: translateY(8px) scale(.985);}
+    to {transform: none;}
+}
+.cr-mail.cr-mail-anim-in .cr-mail-rail {animation: cr-mail-pane-enter .34s ease-out .03s both;}
+.cr-mail.cr-mail-anim-in .cr-mail-listpane {animation: cr-mail-pane-enter .34s ease-out .07s both;}
+.cr-mail.cr-mail-anim-in .cr-mail-reader {animation: cr-mail-pane-enter .34s ease-out .11s both;}
+.cr-mail.cr-mail-anim-in .cr-mail-topbar {animation: cr-mail-pane-enter .3s ease-out both;}
+/* Stagger fade-in: cascade the panes a little further apart. */
+.cr-mail.cr-mail-anim-in .cr-mail-rail {animation-delay: .06s;}
+.cr-mail.cr-mail-anim-in .cr-mail-listpane {animation-delay: .18s;}
+.cr-mail.cr-mail-anim-in .cr-mail-reader {animation-delay: .3s;}
+.cr-mail.cr-mail-anim-done .cr-mail-rail,
+.cr-mail.cr-mail-anim-done .cr-mail-listpane,
+.cr-mail.cr-mail-anim-done .cr-mail-reader,
+.cr-mail.cr-mail-anim-done .cr-mail-topbar {animation: none !important; opacity: 1 !important; transform: none !important;}
+html.cr-anim-list-hover .cr-mail-row {transition: background .16s ease, transform .16s ease;}
+html.cr-anim-list-hover .cr-mail-row:hover {transform: translateX(2px);}
+html.cr-anim-control-lift .cr-mail-btn,
+html.cr-anim-control-lift .cr-mail-icon-btn,
+html.cr-anim-control-lift .cr-mail-compose-btn,
+html.cr-anim-control-lift .cr-mail-folder,
+html.cr-anim-control-lift .cr-mail-context {transition: transform .15s ease, background .15s ease, color .15s ease;}
+html.cr-anim-control-lift .cr-mail-btn:hover,
+html.cr-anim-control-lift .cr-mail-icon-btn:hover,
+html.cr-anim-control-lift .cr-mail-compose-btn:hover,
+html.cr-anim-control-lift .cr-mail-folder:hover,
+html.cr-anim-control-lift .cr-mail-context:hover {transform: translateY(-1px);}
+html.cr-anim-press .cr-mail-btn:active,
+html.cr-anim-press .cr-mail-icon-btn:active,
+html.cr-anim-press .cr-mail-compose-btn:active {transform: scale(.97);}
+
+@keyframes cr-mail-item-in {
+    from {opacity: 0; transform: translateY(4px);}
+    to {opacity: 1; transform: none;}
+}
+.cr-mail.cr-mail-anim-in .cr-mail-compose-btn,
+.cr-mail.cr-mail-anim-in .cr-mail-folder,
+.cr-mail.cr-mail-anim-in .cr-mail-context,
+.cr-mail.cr-mail-anim-in .cr-mail-row,
+.cr-mail.cr-mail-anim-in .cr-mail-msg,
+.cr-mail.cr-mail-anim-in .cr-mail-reader-head {animation: cr-mail-item-in .26s ease-out both;}
+.cr-mail.cr-mail-anim-in .cr-mail-folders .cr-mail-folder:nth-child(1) {animation-delay: .08s;}
+.cr-mail.cr-mail-anim-in .cr-mail-folders .cr-mail-folder:nth-child(2) {animation-delay: .12s;}
+.cr-mail.cr-mail-anim-in .cr-mail-folders .cr-mail-folder:nth-child(3) {animation-delay: .16s;}
+.cr-mail.cr-mail-anim-in .cr-mail-folders .cr-mail-folder:nth-child(4) {animation-delay: .2s;}
+.cr-mail.cr-mail-anim-in .cr-mail-folders .cr-mail-folder:nth-child(5) {animation-delay: .24s;}
+.cr-mail.cr-mail-anim-in .cr-mail-list .cr-mail-row:nth-child(1) {animation-delay: .14s;}
+.cr-mail.cr-mail-anim-in .cr-mail-list .cr-mail-row:nth-child(2) {animation-delay: .18s;}
+.cr-mail.cr-mail-anim-in .cr-mail-list .cr-mail-row:nth-child(3) {animation-delay: .22s;}
+.cr-mail.cr-mail-anim-in .cr-mail-list .cr-mail-row:nth-child(4) {animation-delay: .26s;}
+.cr-mail.cr-mail-anim-in .cr-mail-list .cr-mail-row:nth-child(5) {animation-delay: .3s;}
+.cr-mail.cr-mail-anim-in .cr-mail-list .cr-mail-row:nth-child(6) {animation-delay: .34s;}
+.cr-mail.cr-mail-anim-in .cr-mail-list .cr-mail-row:nth-child(7) {animation-delay: .38s;}
+.cr-mail.cr-mail-anim-in .cr-mail-list .cr-mail-row:nth-child(8) {animation-delay: .42s;}
+.cr-mail.cr-mail-anim-in .cr-mail-list .cr-mail-row:nth-child(9) {animation-delay: .46s;}
+.cr-mail.cr-mail-anim-in .cr-mail-list .cr-mail-row:nth-child(10) {animation-delay: .5s;}
+.cr-mail.cr-mail-anim-in .cr-mail-thread .cr-mail-msg:nth-child(1) {animation-delay: .18s;}
+.cr-mail.cr-mail-anim-in .cr-mail-thread .cr-mail-msg:nth-child(2) {animation-delay: .24s;}
+.cr-mail.cr-mail-anim-in .cr-mail-thread .cr-mail-msg:nth-child(3) {animation-delay: .3s;}
+.cr-mail.cr-mail-anim-in .cr-mail-thread .cr-mail-msg:nth-child(4) {animation-delay: .36s;}
+.cr-mail.cr-mail-anim-done .cr-mail-compose-btn,
+.cr-mail.cr-mail-anim-done .cr-mail-folder,
+.cr-mail.cr-mail-anim-done .cr-mail-context,
+.cr-mail.cr-mail-anim-done .cr-mail-row,
+.cr-mail.cr-mail-anim-done .cr-mail-msg,
+.cr-mail.cr-mail-anim-done .cr-mail-reader-head {animation: none !important; opacity: 1 !important; transform: none !important;}
+/* Item entrance animations run once per mount: a container that already played
+   them is marked settled, so repaints during boot (cached list, newest page,
+   sync landing) do not fade every row in a second time. */
+.cr-mail .cr-mail-anim-settled .cr-mail-compose-btn,
+.cr-mail .cr-mail-anim-settled .cr-mail-folder,
+.cr-mail .cr-mail-anim-settled .cr-mail-context,
+.cr-mail .cr-mail-anim-settled .cr-mail-row,
+.cr-mail .cr-mail-anim-settled .cr-mail-msg,
+.cr-mail .cr-mail-anim-settled .cr-mail-reader-head {animation: none !important; opacity: 1 !important; transform: none !important;}
+html.cr-anim-popup-in .cr-mail-modal {animation: cr-mail-modal-in .2s ease-out both;}
+html.cr-anim-card-zoom .cr-mail-row:hover {transform: scale(1.008);}
+/* Quoted reply text from external email clients. */
+.cr-mail .cr-mail-quoted-wrap {display: block; margin-top: 8px;}
+.cr-mail .cr-mail-show-quoted {font-size: 11.5px; color: var(--cr-mail-accent); text-decoration: underline; cursor: pointer;}
+.cr-mail .cr-mail-quoted {display: block; margin-top: 6px; padding-left: 10px; border-left: 2px solid var(--cr-mail-border); color: var(--cr-mail-muted);}
+.cr-mail .cr-mail-quoted[hidden] {display: none;}
+@media (prefers-reduced-motion: reduce) {
+    .cr-mail.cr-mail-anim-in .cr-mail-rail,
+    .cr-mail.cr-mail-anim-in .cr-mail-listpane,
+    .cr-mail.cr-mail-anim-in .cr-mail-reader,
+    .cr-mail.cr-mail-anim-in .cr-mail-topbar {animation: none !important;}
+}
+
+/* darkmodecss.js recolours every <button> with `color: ... !important`. That
+   reaches Canvas' whole page, including this overlay, so restate the mail
+   client's button hierarchy at higher specificity instead of losing it to the
+   dark theme's global rule. Harmless when dark mode is off. */
+.cr-mail .cr-mail-btn {color: var(--cr-mail-text) !important;}
+.cr-mail .cr-mail-btn-primary {color: var(--bctext-0, #fff) !important;}
+.cr-mail .cr-mail-btn-danger {color: #fff !important;}
+.cr-mail .cr-mail-compose-btn {color: var(--cr-mail-on-accent, #fff) !important;}
+.cr-mail .cr-mail-icon-btn {color: var(--cr-mail-text-2) !important;}
+.cr-mail .cr-mail-icon-btn:hover {color: var(--cr-mail-text) !important;}
+.cr-mail .cr-mail-icon-btn.is-on {color: var(--cr-mail-star) !important;}
+.cr-mail .cr-mail-star {color: var(--cr-mail-muted) !important;}
+.cr-mail .cr-mail-star.is-on {color: var(--cr-mail-star) !important;}
+.cr-mail .cr-mail-folder {color: var(--cr-mail-text-2) !important;}
+.cr-mail .cr-mail-folder:hover,
+.cr-mail .cr-mail-folder.is-active {color: var(--cr-mail-text) !important;}
+.cr-mail .cr-mail-folder-icon {color: var(--cr-mail-muted) !important;}
+.cr-mail .cr-mail-folder.is-active .cr-mail-folder-icon {color: var(--cr-mail-accent) !important;}
+.cr-mail .cr-mail-context {color: var(--cr-mail-text-2) !important;}
+.cr-mail .cr-mail-context:hover,
+.cr-mail .cr-mail-context.is-active {color: var(--cr-mail-text) !important;}
+.cr-mail .cr-mail-recipient-chip button,
+.cr-mail .cr-mail-attachment-chip button,
+.cr-mail .cr-mail-attach-btn {color: var(--cr-mail-text-2) !important;}
+.cr-mail .cr-mail-confirm-yes {color: #fff !important;}
+.cr-mail .cr-mail-confirm-no {color: var(--cr-mail-text-2) !important;}
+.cr-mail .cr-mail-suggest-item {color: var(--cr-mail-text) !important;}
+.cr-mail .cr-mail-load-more {color: var(--cr-mail-text-2) !important;}
+.cr-mail .cr-mail-load-more:hover {color: var(--cr-mail-text) !important;}

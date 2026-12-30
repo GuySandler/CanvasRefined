@@ -173,11 +173,23 @@
     "canvas_refined_themes": {
         "message": "Canvas Refined themes"
     },
+    "canvas_mail": {
+        "message": "Canvas Mail Refined"
+    },
+    "canvas_mail_inspired": {
+        "message": "A reimagined and more intuitive mail UI inspired by Microsoft Outlook"
+    },
     "card_assignments": {
         "message": "Card Assignments"
     },
     "card_blur": {
         "message": "Card blur"
+    },
+    "mail_opacity": {
+        "message": "Inbox opacity"
+    },
+    "mail_blur": {
+        "message": "Inbox blur"
     },
     "card_colors": {
         "message": "Card Colors"
@@ -202,12 +214,6 @@
     },
     "card_letter": {
         "message": "Show letter grade"
-    },
-    "card_limit": {
-        "message": "Card limit"
-    },
-    "card_limit_desc": {
-        "message": "Adjusting this number will reset your cards and could cause storage issues."
     },
     "card_method": {
         "message": "Card method"
@@ -298,12 +304,6 @@
     },
     "clear_background": {
         "message": "Clear Background"
-    },
-    "clear_cache": {
-        "message": "Clear planner cache"
-    },
-    "clear_cache_desc": {
-        "message": "This deletes the cached to-do list data (assignments, announcements, reminders) so it is re-fetched fresh from Canvas. Open Canvas tabs update automatically."
     },
     "click_eye": {
         "message": "Click the eye on a course to hide or show its card."
@@ -413,12 +413,6 @@
     "dark_default": {
         "message": "Default"
     },
-    "dark_inspector": {
-        "message": "Dark mode inspector"
-    },
-    "dark_inspector_desc": {
-        "message": "This will inspect the page for any dark mode gaps."
-    },
     "dark_light": {
         "message": "Light"
     },
@@ -434,11 +428,20 @@
     "dark_mode": {
         "message": "Dark mode"
     },
+    "dark_mode_auto_off": {
+        "message": "auto mode off"
+    },
     "dark_mode_fixer": {
         "message": "Dark Mode Fixer (Beta)"
     },
     "dark_mode_fixer_text": {
         "message": "This Will Try To Fix Any Dark Mode Gaps On The Current Page."
+    },
+    "dark_mode_off": {
+        "message": "Dark mode off"
+    },
+    "dark_mode_on": {
+        "message": "Dark mode on"
     },
     "dark_pink": {
         "message": "Pink\n By Sayde"
@@ -557,9 +560,6 @@
     "equal_height_cards": {
         "message": "Equal Height"
     },
-    "error_log": {
-        "message": "Error log"
-    },
     "example_reminder_desc": {
         "message": "This notification will pop up in other pages to remind you of incomplete assignments that are due in less than 6 hours."
     },
@@ -568,9 +568,6 @@
     },
     "excused": {
         "message": "Excused"
-    },
-    "experimental": {
-        "message": "This is an experimental feature."
     },
     "export_background": {
         "message": "Background & opacity"
@@ -613,6 +610,9 @@
     },
     "extra_spacing": {
         "message": "Extra Card Spacing"
+    },
+    "experiments": {
+        "message": "Experiments"
     },
     "fake_grade_high": {
         "message": "High"
@@ -815,9 +815,6 @@
     "gpa_autosave": {
         "message": "Changes save automatically"
     },
-    "gpa_calc_cumulative": {
-        "message": "Show Cumulative GPA"
-    },
     "gpa_calc_weighted": {
         "message": "Show Weighted GPA"
     },
@@ -842,9 +839,6 @@
     "gpa_col_credits": {
         "message": "Credits"
     },
-    "gpa_col_custom_grade": {
-        "message": "Custom grade"
-    },
     "gpa_col_grade": {
         "message": "Grade"
     },
@@ -853,9 +847,6 @@
     },
     "gpa_credits": {
         "message": "cr"
-    },
-    "gpa_cumulative": {
-        "message": "Cumulative"
     },
     "gpa_current": {
         "message": "Current"
@@ -889,9 +880,6 @@
     },
     "gpa_scale_letter": {
         "message": "Letter only"
-    },
-    "gpa_scale_note": {
-        "message": "A percentage earns the GPA of the first row whose Min % is at or below it. If your school doesn't use +/- grades, set the Min % of the +/- rows to 101 to take them out of the math."
     },
     "gpa_scale_plusminus": {
         "message": "+/- Scale"
@@ -1455,7 +1443,7 @@
         "message": "Enable Quiz Safe Mode"
     },
     "quiz_safe_desc": {
-        "message": "This extension hasn't been 100% approved for quizzes. Some features may interfere with quiz functionality. Enable Quiz Safe Mode to temporarily disable visual changes?"
+        "message": "Some teachers consider extensions a risk during quizzes. Quiz Safe Mode turns off backgrounds, the custom sidebar, fonts, animations, custom CSS, personal-details hiding, global search, reminders and Grade Analytics on quiz pages. Dark mode stays on."
     },
     "quiz_safe_info_label": {
         "message": "Quiz Safe Mode info"
@@ -1464,7 +1452,7 @@
         "message": "Quiz Safe Mode"
     },
     "quiz_safe_mode_desc": {
-        "message": "Turns off most Canvas Refined features on quiz pages so you get the default Canvas quiz experience"
+        "message": "On quiz pages everything visual steps aside: background, better sidebar, fonts, animations, custom CSS, notes suppressor, personal-details hiding, global search, reminders and Grade Analytics. Dark mode stays on."
     },
     "quiz_safe_title": {
         "message": "Canvas Refined — Quiz Safe Mode"
@@ -1530,7 +1518,7 @@
         "message": "Revert"
     },
     "revert_desc": {
-        "message": "This undoes everything the last theme you applied changed: colors, card images, font and settings."
+        "message": "This undoes every theme change since you started trying themes, or since your last import: colors, card images, font and settings."
     },
     "revert_original": {
         "message": "Revert to original"
@@ -1703,6 +1691,9 @@
     "showing_submissions": {
         "message": "Showing your latest 3 submissions"
     },
+    "shortcut": {
+        "message": "Shortcut"
+    },
     "never_show_updates": {
         "message": "Never show these ever again"
     },
@@ -1750,12 +1741,6 @@
     },
     "storage_quota_label": {
         "message": "Local quota:"
-    },
-    "storage_reset": {
-        "message": "Storage reset"
-    },
-    "storage_reset_desc": {
-        "message": "This will reset all settings to the default. You will need to refresh the page after."
     },
     "storage_sync_label": {
         "message": "Settings (sync):"
@@ -2018,6 +2003,21 @@
     "todo_show_scores": {
         "message": "Show assignment scores"
     },
+    "todo_subtasks": {
+        "message": "Subtasks"
+    },
+    "todo_subtasks_add": {
+        "message": "Add subtasks"
+    },
+    "todo_subtasks_delete": {
+        "message": "Delete subtask"
+    },
+    "todo_subtasks_placeholder": {
+        "message": "Add a subtask"
+    },
+    "todo_subtasks_toggle": {
+        "message": "Subtasks"
+    },
     "todo_to_grade": {
         "message": "{{COUNT}} to grade"
     },
@@ -2227,5 +2227,677 @@
     },
     "cr_hm_no_subs": {
         "message": "No submissions recorded yet."
+    },
+    "quiz_safe_tool_blocked": {
+        "message": "Quiz Safe Mode is on for this page, so this tool is disabled here."
+    },
+    "todo_streaks": {
+        "message": "Assignment streaks"
+    },
+    "streak_days": {
+        "message": "day streak"
+    },
+    "streak_day": {
+        "message": "day streak"
+    },
+    "streak_risk": {
+        "message": "Finish everything by midnight or the streak ends"
+    },
+    "streak_tooltip": {
+        "message": "Every day you finish everything due counts. A day with nothing due passes."
+    },
+    "streak_tier_kindling": {
+        "message": "Kindling"
+    },
+    "streak_tier_on_fire": {
+        "message": "On Fire"
+    },
+    "streak_tier_blazing": {
+        "message": "Blazing"
+    },
+    "streak_tier_violet_flame": {
+        "message": "Violet Flame"
+    },
+    "streak_tier_blue_flame": {
+        "message": "Blue Flame"
+    },
+    "streak_tier_jade_flame": {
+        "message": "Jade Flame"
+    },
+    "streak_tier_prism": {
+        "message": "Prism"
+    },
+    "streak_tier_eternal": {
+        "message": "Eternal"
+    },
+    "streak_restore_title": {
+        "message": "Restore streak"
+    },
+    "streak_restore_desc": {
+        "message": "Did a glitch break your earned streak? Press this button to mark the previous day as fulfilled!"
+    },
+    "streak_restore_warning": {
+        "message": "Don't abuse this! This is for your own good!"
+    },
+    "streak_restore_usage": {
+        "message": "Restored {{COUNT}} time(s) so far."
+    },
+    "streak_restore_empty": {
+        "message": "No streak history yet - open Canvas once so tracking can start."
+    },
+    "streak_restore_intact": {
+        "message": "Nothing to restore - your streak has no missed day."
+    },
+    "streak_restore_confirm": {
+        "message": "Click Go again to mark {{DATE}} as completed and reconnect the streak."
+    },
+    "streak_restored": {
+        "message": "Restored {{DATE}}."
+    },
+    "report_group_storage": {
+        "message": "Storage & cache"
+    },
+    "report_group_sync": {
+        "message": "Sync"
+    },
+    "sync_usage_label": {
+        "message": "Used in sync:"
+    },
+    "sync_state_label": {
+        "message": "Settings in sync:"
+    },
+    "sync_state_count": {
+        "message": "{{COUNT}} settings"
+    },
+    "sync_upload_desc": {
+        "message": "Set what sync holds to what this device has."
+    },
+    "sync_upload": {
+        "message": "Upload"
+    },
+    "sync_download_desc": {
+        "message": "Set this device to what sync holds."
+    },
+    "sync_download": {
+        "message": "Download"
+    },
+    "sync_chunked": {
+        "message": "Split across several items to fit sync's 8 KB limit: {{KEYS}}"
+    },
+    "sync_mirror_missing": {
+        "message": "Not uploaded yet: {{KEYS}}"
+    },
+    "sync_mirror_failed": {
+        "message": "The last backup upload failed for: {{KEYS}}"
+    },
+    "sync_working": {
+        "message": "Working…"
+    },
+    "sync_upload_done": {
+        "message": "Uploaded {{COUNT}} item(s) to Chrome sync."
+    },
+    "sync_download_done": {
+        "message": "Restored {{COUNT}} item(s) from Chrome sync."
+    },
+    "sync_download_missing": {
+        "message": "Nothing in sync yet for: {{KEYS}}"
+    },
+    "sync_download_confirm": {
+        "message": "Click Download again to replace this device's saved themes and custom CSS with the synced copy."
+    },
+    "sync_failed": {
+        "message": "Sync failed. Try again in a minute."
+    },
+    "sync_failed_count": {
+        "message": "{{COUNT}} could not be written - sync storage is full or busy."
+    },
+    "report_social_short": {
+        "message": "Quicker help on Discord or GitHub - email is for private matters."
+    },
+    "report_summary_restores": {
+        "message": "Restored {{COUNT}}x"
+    },
+    "report_state_on": {
+        "message": "On"
+    },
+    "report_state_off": {
+        "message": "Off"
+    },
+    "report_trouble_title": {
+        "message": "Stuff isn't working correctly"
+    },
+    "report_fix_todo": {
+        "message": "Fix todo list issue"
+    },
+    "report_fix_other": {
+        "message": "Fix other issue"
+    },
+    "report_fix_other_desc": {
+        "message": "Resets every Canvas Refined setting to its default and clears the cached data. Refresh Canvas afterwards. Streak history is kept."
+    },
+    "report_fix_confirm": {
+        "message": "warning: this will clear a lot of info!"
+    },
+    "report_fix_done": {
+        "message": "Cleared. Refresh Canvas to see the defaults."
+    },
+    "open_in_new_tabs": {
+        "message": "Open links in new tabs"
+    },
+    "choose_file": {
+        "message": "Choose file…"
+    },
+    "remove_file": {
+        "message": "Remove file"
+    },
+    "local_file_not_synced": {
+        "message": "Warning: Images from your files can not be synced between devices"
+    },
+    "using_local_file": {
+        "message": "Using this file instead of the URL above ({{SIZE}})."
+    },
+    "file_saved": {
+        "message": "Saved. Canvas tabs update by themselves."
+    },
+    "file_saved_shrunk": {
+        "message": "Saved (downscaled to keep storage small). Canvas tabs update by themselves."
+    },
+    "file_too_large": {
+        "message": "That file is too big. Try an image under 12 MB."
+    },
+    "file_failed": {
+        "message": "That file could not be read."
+    },
+    "gpa_remove_grade": {
+        "message": "Remove this grade"
+    },
+    "gpa_new_grade": {
+        "message": "Grade"
+    },
+    "gpa_add_grade": {
+        "message": "+ Add grade"
+    },
+    "gpa_this_course": {
+        "message": "This course"
+    },
+    "gpa_course_scale": {
+        "message": "Use a different grade scale for this course"
+    },
+    "gpa_advanced": {
+        "message": "Advanced GPA"
+    },
+    "gpa_advanced_hint": {
+        "message": "Custom grades, per-course scales, weighted GPA points and grades left out of the GPA."
+    },
+    "gpa_weight_section": {
+        "message": "Weighted GPA"
+    },
+    "gpa_ap_bonus": {
+        "message": "AP/IB bonus"
+    },
+    "gpa_honors_bonus": {
+        "message": "Honors bonus"
+    },
+    "gpa_autodetect": {
+        "message": "Auto-detect types"
+    },
+    "gpa_autodetect_hint": {
+        "message": "Fill in AP/IB and Honors from the course names. Courses set to “Do not count” are left alone."
+    },
+    "gpa_autodetect_none": {
+        "message": "No AP, IB or Honors courses found"
+    },
+    "gpa_autodetect_uptodate": {
+        "message": "Already up to date"
+    },
+    "gpa_autodetect_updated": {
+        "message": "{{COUNT}} updated"
+    },
+    "gpa_ignore_note": {
+        "message": "Leave a row's GPA points empty for grades that should show a letter but stay out of the maths (NR, P, W, CR)."
+    },
+    "gpa_scope_back": {
+        "message": "← All courses"
+    },
+    "gpa_scope_remove": {
+        "message": "Remove this course's scale"
+    },
+    "gpa_scope_inherits": {
+        "message": "{{COURSE}} - using the school-wide scale"
+    },
+    "gpa_scope_own": {
+        "message": "{{COURSE}} - has its own scale"
+    },
+    "mail_action_failed": {
+        "message": "That didn't work. Try again."
+    },
+    "mail_add_another": {
+        "message": "Add another person or group"
+    },
+    "mail_archive": {
+        "message": "Archive"
+    },
+    "mail_archived": {
+        "message": "Conversation archived"
+    },
+    "mail_attachment": {
+        "message": "Attachment"
+    },
+    "mail_auth_error": {
+        "message": "Canvas refused the request. Reload the page and sign in again if this keeps happening."
+    },
+    "mail_back": {
+        "message": "Back"
+    },
+    "mail_back_to_canvas": {
+        "message": "Back to Canvas"
+    },
+    "mail_beta": {
+        "message": "Beta"
+    },
+    "mail_cancel": {
+        "message": "Cancel"
+    },
+    "mail_clear_filter": {
+        "message": "Clear filter"
+    },
+    "mail_close": {
+        "message": "Close"
+    },
+    "mail_compose": {
+        "message": "Compose"
+    },
+    "mail_contexts": {
+        "message": "Courses & groups"
+    },
+    "mail_conversations": {
+        "message": "Conversations"
+    },
+    "mail_course": {
+        "message": "Course"
+    },
+    "mail_day_ago": {
+        "message": "{{N}}d ago"
+    },
+    "mail_delete": {
+        "message": "Delete"
+    },
+    "mail_delete_confirm": {
+        "message": "Delete?"
+    },
+    "mail_delete_yes": {
+        "message": "Delete"
+    },
+    "mail_deleted": {
+        "message": "Conversation deleted"
+    },
+    "mail_discard": {
+        "message": "Discard"
+    },
+    "mail_discard_draft": {
+        "message": "Discard this draft?"
+    },
+    "mail_empty_folder": {
+        "message": "Nothing here"
+    },
+    "mail_empty_folder_hint": {
+        "message": "New messages will show up here."
+    },
+    "mail_folder_archived": {
+        "message": "Archived"
+    },
+    "mail_folder_inbox": {
+        "message": "Inbox"
+    },
+    "mail_folder_sent": {
+        "message": "Sent"
+    },
+    "mail_folder_starred": {
+        "message": "Starred"
+    },
+    "mail_folder_unread": {
+        "message": "Unread"
+    },
+    "mail_folders": {
+        "message": "Folders"
+    },
+    "mail_forwarded": {
+        "message": "Forwarded message"
+    },
+    "mail_group": {
+        "message": "Group"
+    },
+    "mail_has_attachments": {
+        "message": "Has attachments"
+    },
+    "mail_hour_ago": {
+        "message": "{{N}}h ago"
+    },
+    "mail_just_now": {
+        "message": "just now"
+    },
+    "mail_keep_editing": {
+        "message": "Keep editing"
+    },
+    "mail_load_failed": {
+        "message": "Couldn't load your mail"
+    },
+    "mail_loading": {
+        "message": "Loading"
+    },
+    "mail_mark_read": {
+        "message": "Mark as read"
+    },
+    "mail_mark_unread": {
+        "message": "Mark as unread"
+    },
+    "mail_marked_unread": {
+        "message": "Marked as unread"
+    },
+    "mail_media": {
+        "message": "Media comment"
+    },
+    "mail_message": {
+        "message": "Message"
+    },
+    "mail_message_placeholder": {
+        "message": "Write your message…"
+    },
+    "mail_messages_count": {
+        "message": "{{N}} messages"
+    },
+    "mail_min_ago": {
+        "message": "{{N}}m ago"
+    },
+    "mail_need_body": {
+        "message": "Write a message before sending."
+    },
+    "mail_need_recipient": {
+        "message": "Add at least one recipient."
+    },
+    "mail_new_message": {
+        "message": "New message"
+    },
+    "mail_no_people": {
+        "message": "No matching people or courses"
+    },
+    "mail_no_results": {
+        "message": "No mail matches your search"
+    },
+    "mail_no_results_hint": {
+        "message": "Try a different word, or clear the search box."
+    },
+    "mail_no_subject": {
+        "message": "(no subject)"
+    },
+    "mail_open_failed": {
+        "message": "Couldn't open this conversation"
+    },
+    "mail_person": {
+        "message": "Person"
+    },
+    "mail_pick_conversation": {
+        "message": "Select a conversation"
+    },
+    "mail_pick_hint": {
+        "message": "Pick a message on the left, or compose a new one."
+    },
+    "mail_reading_pane": {
+        "message": "Reading pane"
+    },
+    "mail_recipient_hint": {
+        "message": "Start typing a name, course, or group"
+    },
+    "mail_recipient_search_failed": {
+        "message": "Couldn't search for recipients."
+    },
+    "mail_recipients_count": {
+        "message": "{{N}} people"
+    },
+    "mail_refresh": {
+        "message": "Refresh"
+    },
+    "mail_remove": {
+        "message": "Remove"
+    },
+    "mail_reply_placeholder": {
+        "message": "Write a reply…"
+    },
+    "mail_reply_sent": {
+        "message": "Reply sent"
+    },
+    "mail_replying_to": {
+        "message": "Reply to {{NAMES}}"
+    },
+    "mail_request_failed": {
+        "message": "Canvas rejected the request ({{STATUS}})."
+    },
+    "mail_retry": {
+        "message": "Try again"
+    },
+    "mail_search": {
+        "message": "Search mail"
+    },
+    "mail_searching": {
+        "message": "Searching…"
+    },
+    "mail_section_earlier": {
+        "message": "Earlier"
+    },
+    "mail_section_unread": {
+        "message": "Unread"
+    },
+    "mail_section_week": {
+        "message": "This week"
+    },
+    "mail_send": {
+        "message": "Send"
+    },
+    "mail_send_hint": {
+        "message": "Ctrl/Cmd + Enter to send"
+    },
+    "mail_sending": {
+        "message": "Sending…"
+    },
+    "mail_sent": {
+        "message": "Message sent"
+    },
+    "mail_shared_course_count": {
+        "message": "In {{N}} shared course(s)"
+    },
+    "mail_someone": {
+        "message": "Someone"
+    },
+    "mail_star": {
+        "message": "Star"
+    },
+    "mail_subject": {
+        "message": "Subject"
+    },
+    "mail_subject_placeholder": {
+        "message": "Subject"
+    },
+    "mail_to": {
+        "message": "To"
+    },
+    "mail_to_placeholder": {
+        "message": "Name, course, or group"
+    },
+    "mail_unarchive": {
+        "message": "Move to inbox"
+    },
+    "mail_you": {
+        "message": "You"
+    },
+    "mail_active_only": {
+        "message": "Active"
+    },
+    "mail_active_only_tooltip": {
+        "message": "Only show courses and groups with an active enrollment"
+    },
+    "mail_no_active_contexts": {
+        "message": "No active courses or groups here"
+    },
+    "mail_no_course": {
+        "message": "No course / direct message"
+    },
+    "mail_courses": {
+        "message": "Courses"
+    },
+    "mail_groups": {
+        "message": "Groups"
+    },
+    "mail_loading_courses": {
+        "message": "Loading courses…"
+    },
+    "mail_course_or_group": {
+        "message": "Course or group"
+    },
+    "mail_to_placeholder_context": {
+        "message": "Search people in this course or group"
+    },
+    "mail_add_recipient_placeholder": {
+        "message": "Add another recipient"
+    },
+    "mail_attachments": {
+        "message": "Attachments"
+    },
+    "mail_attach_files": {
+        "message": "Attach files"
+    },
+    "mail_uploading": {
+        "message": "Uploading…"
+    },
+    "mail_upload_failed": {
+        "message": "Upload failed"
+    },
+    "mail_wait_uploads": {
+        "message": "Wait for the attachments to finish uploading."
+    },
+    "mail_fix_upload": {
+        "message": "Remove the failed attachment or try uploading it again."
+    },
+    "mail_send_individual": {
+        "message": "Send an individual message to each recipient"
+    },
+    "canvas_mail_course_colors": {
+        "message": "Course colors"
+    },
+    "canvas_mail_course_colors_desc": {
+        "message": "Turn off to keep course indicators monochrome."
+    },
+    "mail_direct_message": {
+        "message": "Direct message"
+    },
+    "mail_shared_class_count": {
+        "message": "1 shared class"
+    },
+    "mail_shared_classes_count": {
+        "message": "{{N}} shared classes"
+    },
+    "mail_add_people": {
+        "message": "Add people"
+    },
+    "mail_reply": {
+        "message": "Reply"
+    },
+    "clear_mail_cache": {
+        "message": "Clear Canvas Mail Refined cache"
+    },
+    "clear_mail_cache_desc": {
+        "message": "Remove cached Canvas Mail Refined conversations, threads and course metadata."
+    },
+    "clear_mail_cache_done": {
+        "message": "Canvas Mail Refined cache cleared."
+    },
+    "clear_mail_cache_failed": {
+        "message": "Could not clear the cache."
+    },
+    "mail_last_refresh": {
+        "message": "Last refreshed {{TIME}} ago"
+    },
+    "mail_cache_cleared": {
+        "message": "Canvas Mail Refined cache cleared"
+    },
+    "mail_show_quoted": {
+        "message": "Show quoted text"
+    },
+    "mail_hide_quoted": {
+        "message": "Hide quoted text"
+    },
+    "mail_forward": {
+        "message": "Forward"
+    },
+    "mail_forward_message": {
+        "message": "Forward message"
+    },
+    "mail_loading_more": {
+        "message": "Loading more…"
+    },
+    "search_type_person": {
+        "message": "Person"
+    },
+    "search_type_inbox": {
+        "message": "Inbox"
+    },
+    "gs_mail_people": {
+        "message": "Message people from search (@mail)"
+    },
+    "gs_mail_people_desc": {
+        "message": "Type @mail followed by a name in global search (Ctrl/Cmd+K) to find someone and start a message to them."
+    },
+    "gs_mail_quick_compose": {
+        "message": "Quick compose (open over the page you are on)"
+    },
+    "gs_mail_people_off": {
+        "message": "Searching people with @mail is an experiment. Turn it on in the popup's Experiments tab, or type @mail on its own to open your inbox."
+    },
+    "gs_mail_needs_mail_hint": {
+        "message": "Messaging someone with @mail needs Canvas Mail Refined. Turn it on in the popup's Experiments tab."
+    },
+    "gs_mail_keep_typing": {
+        "message": "Keep typing a name after @mail to search people."
+    },
+    "gs_mail_searching": {
+        "message": "Searching for people…"
+    },
+    "gs_mail_no_people": {
+        "message": "Nobody you can message matches \"{{QUERY}}\"."
+    },
+    "gs_mail_inbox": {
+        "message": "Inbox"
+    },
+    "gs_mail_inbox_hint": {
+        "message": "Type a name after @mail to message someone"
+    },
+    "gs_mail_inbox_hint_plain": {
+        "message": "Open your Canvas inbox"
+    },
+    "search_hint_mail": {
+        "message": "@mail to open your inbox"
+    },
+    "search_hint_mail_people": {
+        "message": "@mail to open your inbox or @mail name to send an email"
+    },
+    "experiments_feedback": {
+        "message": "Did you like these? Have feedback? Found any bugs? Join the Discord or create a GitHub issue!"
+    },
+    "fake_mail": {
+        "message": "Replace inbox with fake mail"
+    },
+    "fake_mail_count": {
+        "message": "Emails:"
+    },
+    "fake_mail_courses": {
+        "message": "Courses:"
+    },
+    "mail_fake_no_reply": {
+        "message": "This is fake mail - replies are turned off."
+    },
+    "mail_sent_direct": {
+        "message": "Message sent as a direct message - Canvas did not allow it in that course."
+    },
+    "mail_course_pending": {
+        "message": "Course"
     }
 }

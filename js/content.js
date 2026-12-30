@@ -1,13 +1,46 @@
 const domain = window.location.origin;
 let current_page = window.location.pathname;
 
+// js/sync-core.js is injected before this file (see manifest.json) and defines CRSync.
+// It can still be missing in one case: a tab whose content scripts were registered by an
+// older build, which Chrome keeps until the tab is reloaded. Rather than throwing a
+// ReferenceError on every page, fall back to plain chrome.storage access - the behaviour
+// the extension had before chunked sync existed - and say so once in the console.
+// `Sync` is therefore CRSync when everything is in order, and a plain-storage stand-in
+// only when it is not.
+const Sync = (() => {
+    if (typeof CRSync !== "undefined" && CRSync) return CRSync;
+    console.error("[Canvas Refined] js/sync-core.js did not load in this page. " +
+        "Settings fall back to plain storage access; reload the extension at " +
+        "chrome://extensions and then reload this tab.");
+    const plain = {
+        isChunkKey: () => false,
+        read: (keys) => keys == null
+            ? chrome.storage.sync.get(null)
+            : chrome.storage.sync.get(Array.isArray(keys) ? keys : [keys]),
+        write: (values) => Promise.resolve(chrome.storage.sync.set(values)).then(
+            () => ({ ok: Object.keys(values), chunks: [], failed: [] }),
+            (e) => ({ ok: [], chunks: [], failed: [{ key: "", error: String(e) }] })),
+        remove: (keys) => chrome.storage.sync.remove(keys),
+        bytesInUse: () => Promise.resolve(null),
+        upload: async () => ({ uploaded: [], mirrored: [], failed: [], unchanged: [] }),
+        download: async () => ({ restored: [], missing: [], failed: [], replaced: [], extraLocal: [], unchanged: [] }),
+        migrate: async () => ({ uploaded: [], kept: [], failed: [] }),
+        adopt: async () => [],
+        summary: async () => ({ bytes: null, budget: 0, settingKeys: 0, chunked: [], missingMirror: [], notSynced: [] }),
+        PROMOTED: [], PREFIXED: [], MIRRORED: [], ALL_KEYS: [], NOT_SYNCED: [],
+    };
+    return plain;
+})();
+
 // --- i18n override: language toggle from popup ---
+// Lives in chrome.storage.sync so the language follows the account to other devices.
 const LANGUAGE_STORAGE_KEY = "selected_locale";
 let overrideMessages = null;
 let languageReady = null;
 async function loadLanguageOverride() {
     try {
-        const stored = await chrome.storage.local.get(LANGUAGE_STORAGE_KEY);
+        const stored = await Sync.read(LANGUAGE_STORAGE_KEY);
         const locale = stored[LANGUAGE_STORAGE_KEY];
         if (!locale || locale === "auto") { overrideMessages = null; return; }
         const url = chrome.runtime.getURL(`_locales/${locale}/messages.json`);
@@ -20,7 +53,7 @@ async function loadLanguageOverride() {
 }
 languageReady = loadLanguageOverride();
 chrome.storage.onChanged.addListener((changes, area) => {
-    if (area === "local" && changes[LANGUAGE_STORAGE_KEY]) {
+    if (area === "sync" && changes[LANGUAGE_STORAGE_KEY]) {
         loadLanguageOverride().then(() => {
             // re-apply to already-injected UI
             const backBtn = document.getElementById("canvasrefined-assignment-return");
@@ -33,19 +66,76 @@ chrome.storage.onChanged.addListener((changes, area) => {
         });
     }
 });
+/*
+"Open links in new tabs" toggle. Canvas Refined draws its own links over Canvas pages (card
+grades, to-do items, announcements, the submission-page buttons); with the toggle on they
+open a tab instead of replacing the page the user is working in, which also keeps quiz and
+editor state intact.
+*/
+function crLinkAttrs() {
+    return options.open_in_new_tabs === true ? { target: "_blank", rel: "noopener noreferrer" } : {};
+}
+
+// Same thing for links built as HTML strings.
+function crLinkTargetAttr() {
+    return options.open_in_new_tabs === true ? ' target="_blank" rel="noopener noreferrer"' : "";
+}
+
+// Re-apply to links that already exist when the toggle flips.
+function applyLinkTargets() {
+    const on = options.open_in_new_tabs === true;
+    const selector = [
+        ".canvasrefined-card-grade",
+        ".canvasrefined-assignment-link",
+        ".canvasrefined-todo-item",
+        "#canvasrefined-assignment-return",
+        "#canvasrefined-assignment-grades",
+    ].join(", ");
+    document.querySelectorAll(selector).forEach((link) => {
+        if (on) {
+            link.setAttribute("target", "_blank");
+            link.setAttribute("rel", "noopener noreferrer");
+        } else {
+            link.removeAttribute("target");
+            link.removeAttribute("rel");
+        }
+    });
+}
+
+/*
+A content script outlives an extension reload: the tab keeps running it, but every chrome.*
+call now throws "Extension context invalidated". The i18n helpers sit on the hot path of
+building UI (the GPA dialog, grade analytics, the to-do list), so they have to degrade to
+their English fallbacks instead of aborting the caller halfway through.
+*/
+function safeI18n(key) {
+    try {
+        const orig = chrome.i18n._origGetMessage || chrome.i18n.getMessage;
+        return orig.call(chrome.i18n, key) || "";
+    } catch (e) {
+        return "";
+    }
+}
+
+// True while the extension is still reachable from this page.
+function crAlive() {
+    try { return !!(chrome && chrome.runtime && chrome.runtime.id); } catch (e) { return false; }
+}
+
 function getMsg(key, fallback) {
     if (overrideMessages && overrideMessages[key] && overrideMessages[key].message) {
         return overrideMessages[key].message;
     }
-    const orig = chrome.i18n._origGetMessage || chrome.i18n.getMessage.bind(chrome.i18n);
-    const m = orig(key);
+    const m = safeI18n(key);
     if (m) return m;
     return fallback !== undefined ? fallback : "";
 }
 // monkey-patch chrome.i18n so all existing chrome.i18n.getMessage calls respect toggle
 if (!chrome.i18n._origGetMessage) {
     chrome.i18n._origGetMessage = chrome.i18n.getMessage.bind(chrome.i18n);
-    chrome.i18n.getMessage = (key) => getMsg(key) || chrome.i18n._origGetMessage(key) || "";
+    // Downstream code still calls chrome.i18n.getMessage directly; routing the second lookup
+    // through safeI18n keeps that path from throwing after a reload as well.
+    chrome.i18n.getMessage = (key) => getMsg(key) || safeI18n(key) || "";
 }
 
 // Chrome (crbug.com/40206032) runs ReplaceStringPlaceholders on EVERY message,
@@ -80,7 +170,16 @@ function setupNavigationListener() {
         const next = window.location.pathname;
         if (next === current_page) return;
         current_page = next;
+        // Canvas keeps this JS context alive across SPA navigation, so data fetched on the
+        // first page load outlives it. Grades move when work is submitted or graded, so
+        // drop them here: the next dashboard render refetches instead of repainting the
+        // score from hours ago (which is why a full reload used to "fix" the badges).
+        invalidateGrades();
+        // Treat the next dashboard mount as new even when Canvas reuses its card nodes, so
+        // the badges re-render with the fresh data instead of keeping the old ones.
+        lastDashboardCardSignature = null;
         watchSequenceFooter();
+        watchFilePreview();
         applyHideSidebar();
         applyHideAssignmentSidebar();
         applyNotesSuppressor();
@@ -99,6 +198,25 @@ function setupNavigationListener() {
         };
     }
     window.addEventListener("popstate", update);
+
+    // A dashboard tab can sit open for hours while work behind it gets graded, and neither a
+    // navigation nor a settings change re-renders it. Refresh the badges when the data has
+    // aged out, on a visibility change and on a slow timer: insertGrades() -> getGrades()
+    // only issues a request once the cached response is actually stale.
+    const refreshStaleGrades = () => {
+        if (document.hidden) return;
+        if (quizSafeModeActive()) return;
+        // Also matches a course home page that shows the same card grid.
+        if (!isDashboardPage()) return;
+        if (options.dashboard_grades !== true && options.gpa_calc !== true) return;
+        if (Date.now() - gradesFetchedAt < GRADES_MAX_AGE_MS) return;
+        invalidateGrades();
+        insertGrades();
+    };
+    document.addEventListener("visibilitychange", () => {
+        if (!document.hidden) refreshStaleGrades();
+    });
+    setInterval(refreshStaleGrades, 120 * 1000);
 }
 
 function getCurrentCourseId() {
@@ -151,8 +269,11 @@ function updateTodoSidebarVisibility() {
 }
 
 // Quiz pages: /courses/123/quizzes/456 and .../456/take.
+function isQuizPath(path) {
+    return /^\/courses\/\d+\/quizzes\/\d+(?:\/|$)/.test(path || "");
+}
 function isQuizPage() {
-    return /^\/courses\/\d+\/quizzes\/\d+(?:\/|$)/.test(current_page);
+    return isQuizPath(current_page);
 }
 function isQuizTakePage() {
     return /^\/courses\/\d+\/quizzes\/\d+\/take(?:\/|$)/.test(current_page);
@@ -162,8 +283,33 @@ function isQuizPreTakePage() {
 }
 // Quiz safe mode: opted-in features are off on quiz pages.
 function quizSafeModeActive() {
-    return isQuizPage() && options.quiz_safe_mode === true;
+    if (options.quiz_safe_mode !== true) return false;
+    // Read the URL live: current_page lags a redirect by a tick, and this decides whether
+    // we touch a quiz page at all (same defensive read as the global search shortcut).
+    return isQuizPath((window.location && window.location.pathname) || current_page);
 }
+
+/*
+Quiz Safe Mode keeps quiz pages (course quiz + /take) stock Canvas. Every feature that
+injects UI, CSS, observers, keybindings or network traffic checks quizSafeModeActive() in
+its own entry point (not at the call site, because applyOptionsChanges re-invokes the same
+functions on every toggle). What it silences:
+
+  layout   custom background, better sidebar (+ mobile/nav styles), sidebar hiding,
+           sequence-footer hiding, "hide new Canvas button", footer removal
+  styling  custom font, aesthetic tweaks incl. custom CSS, notes suppressor, animations,
+           todo alternate colours
+  privacy  personal-details anonymization, course-image hiding
+  tools    global search (button + Ctrl/Cmd+K), assignment reminders, Grade Analytics,
+           Canvas API/planner fetches, the dashboard/assignment-nav observers, favicon
+           recolouring, popup actions (inspect/fix dark mode, card colours, celebration
+           preview), the Ctrl/Cmd+Shift+L dark shortcut
+  dark     dark mode itself stays on (repainting mid-exam disrupts more than it helps), but
+           its gap fixer, submission-tray watcher, iframe injection and auto schedule stop
+
+Deliberate exceptions: the quiz safe mode banner (pre-take pages only, it is this feature's
+own UI) and the Canvas-detection probe, which is how the extension knows it should run.
+*/
 
 // Read the URL live: SPA navigation can leave current_page stale.
 function getSubmissionAssignmentLink() {
@@ -237,6 +383,7 @@ function addSubmissionPageButton() {
         className: "canvasrefined-custom-btn",
         href: assignmentLink,
         textContent: chrome.i18n.getMessage("back_to_assignment") || "Back to Assignment",
+        ...crLinkAttrs(),
         style: "display:inline-flex;align-items:center;justify-content:center;align-self:center;margin-left:auto;margin-right:12px;padding:6px 12px;text-decoration:none;font-weight:700;color:inherit!important;",
     });
     if (gradeSummary && gradeSummary.parentNode === row) {
@@ -260,6 +407,7 @@ function addAssignmentPageButton() {
         className: "canvasrefined-custom-btn",
         href: link,
         textContent: chrome.i18n.getMessage("go_to_grades") || "Go to Grades",
+        ...crLinkAttrs(),
         style: "display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;margin-left:auto;padding:6px 12px;text-decoration:none;font-weight:700;font-size:16px;color:inherit!important;white-space:nowrap;",
     });
 }
@@ -372,7 +520,8 @@ function isAssignmentPage() {
 // CSS-only hiding: survives re-renders and toggles back instantly.
 function applyHideSequenceFooter() {
     let style = document.getElementById("canvasrefined-hide-sequence-footer");
-    if (options.hide_sequence_footer === true) {
+    // Quiz safe mode: Canvas' sequence footer is part of the quiz page chrome.
+    if (options.hide_sequence_footer === true && !quizSafeModeActive()) {
         if (!style) {
             style = document.createElement("style");
             style.id = "canvasrefined-hide-sequence-footer";
@@ -418,15 +567,92 @@ function applyHideSidebar() {
 }
 
 // The assignment page's details column repeats what the assignment header already
-// shows and takes half the width, so it is dropped there. CSS-only, so it survives
-// Canvas re-renders and SPA navigation; removed again on any other page.
+// shows and takes half the width, so it is dropped there - but only for students. For a TA
+// or teacher that column is where SpeedGrader and the submission list live, so they keep
+// it. CSS-only, so it survives Canvas re-renders and SPA navigation; removed again on any
+// other page.
 function isAssignmentShowPage() {
     return /^\/courses\/\d+\/assignments\/\d+(?!\/submissions)(?:\/|$)/.test(current_page);
+}
+
+// --- Course role (student vs. TA/teacher) -----------------------------------
+// The role arrives for free: /api/v1/courses already backs the grade badges, and
+// include[]=enrollments adds the caller's own enrollment to each course.
+const courseRoles = new Map();      // courseId -> "staff" | "student"
+let courseRolesRequest = null;
+
+function roleFromEnrollment(entry) {
+    const text = String((entry && (entry.type || entry.role || entry.base_role_type)) || "").toLowerCase();
+    if (!text) return "";
+    // Canvas reports the base role in `type` (TaEnrollment/TeacherEnrollment/...) and the
+    // school's own name in `role`, so both spellings are accepted.
+    if (/taenrollment|(^|\b)ta(\b|$)/.test(text)) return "staff";
+    if (/teacherenrollment|instructor|(^|\b)teacher(\b|$)|(^|\b)staff(\b|$)/.test(text)) return "staff";
+    if (/studentenrollment|(^|\b)student(\b|$)/.test(text)) return "student";
+    return "";
+}
+
+function absorbCourseRoles(courses) {
+    if (!Array.isArray(courses)) return false;
+    let gained = false;
+    courses.forEach((course) => {
+        if (!course || course.id == null) return;
+        const list = Array.isArray(course.enrollments) ? course.enrollments : [];
+        // Concluded enrollments still carry their role, and a course can hold several
+        // enrollments for one user (section-limited TA), so look at all active ones and
+        // let any staff role win: the column is needed for the grading side.
+        let role = "";
+        list.forEach((entry) => {
+            if (!entry || (entry.enrollment_state ?? "active") !== "active") return;
+            const found = roleFromEnrollment(entry);
+            if (found === "staff") role = "staff";
+            else if (found && !role) role = found;
+        });
+        if (!role) return;
+        if (courseRoles.get(String(course.id)) !== role) {
+            courseRoles.set(String(course.id), role);
+            gained = true;
+        }
+    });
+    return gained;
+}
+
+function currentCourseId() {
+    const match = String(current_page || "").match(/^\/courses\/(\d+)(?:\/|$)/);
+    return match ? match[1] : "";
+}
+
+function courseRole(courseId) {
+    return courseId ? (courseRoles.get(String(courseId)) || "") : "";
+}
+
+// Fallback for the case getGrades() never ran (GPA and dashboard grades both off): one
+// request per page load, only from a page that needs the answer.
+function ensureCourseRoles() {
+    if (courseRolesRequest) return courseRolesRequest;
+    courseRolesRequest = getData(`${domain}/api/v1/courses?enrollment_state=active&include[]=enrollments&per_page=100`)
+        .then((courses) => {
+            if (absorbCourseRoles(courses)) applyHideAssignmentSidebar();
+            return courses;
+        })
+        .catch(() => {
+            courseRolesRequest = null;   // allow a retry on the next page
+            return null;
+        });
+    return courseRolesRequest;
 }
 
 function applyHideAssignmentSidebar() {
     let style = document.getElementById("canvasrefined-hide-assignment-sidebar");
     if (!isAssignmentShowPage()) {
+        if (style) style.remove();
+        return;
+    }
+    const role = courseRole(currentCourseId());
+    // Role not known yet: keep the column hidden (so a student never sees it flash in) and
+    // ask once - the answer re-runs this function and restores the column for staff.
+    if (!role) ensureCourseRoles();
+    if (role === "staff") {
         if (style) style.remove();
         return;
     }
@@ -442,6 +668,127 @@ function applyHideAssignmentSidebar() {
     }
 }
 
+/* Module item / file previews -------------------------------------------------
+Canvas renders a file preview in an iframe at a fixed pixel height, which leaves most of
+the window empty below a PDF or a document. The preview is stretched to the bottom of the
+viewport instead. It is located structurally (the only frame in the content column) rather
+than by id, because Canvas has changed that markup more than once.
+*/
+let filePreviewObserver = null;
+let filePreviewRaf = null;
+
+function isFilePreviewPage() {
+    return /^\/courses\/\d+\/(modules\/items|files)\/\d+/.test(current_page)
+        || /^\/files\/\d+/.test(current_page);
+}
+
+function filePreviewFrame() {
+    if (!isFilePreviewPage()) return null;
+    const scope = document.querySelector(".ic-Layout-contentMain")
+        || document.querySelector("#content")
+        || document.querySelector("#not_right_side");
+    if (!scope) return null;
+    return scope.querySelector("#file_preview_container iframe, .file-preview-container iframe, iframe#file_preview, iframe.preview, iframe");
+}
+
+// Distance from the bottom of `node` to the bottom of the last thing drawn after it, in
+// document coordinates: following siblings at every level up to <body>.
+function contentHeightAfter(node, scrollY) {
+    const bottom = node.getBoundingClientRect().bottom + scrollY;
+    let lowest = bottom;
+    let current = node;
+    while (current && current !== document.body && current !== document.documentElement) {
+        let sibling = current.nextElementSibling;
+        while (sibling) {
+            const rect = sibling.getBoundingClientRect();
+            if (rect.height > 0) lowest = Math.max(lowest, rect.bottom + scrollY);
+            sibling = sibling.nextElementSibling;
+        }
+        current = current.parentElement;
+    }
+    return Math.max(0, lowest - bottom);
+}
+
+function applyFilePreviewHeight() {
+    const frame = filePreviewFrame();
+    if (!frame) return;
+    const rect = frame.getBoundingClientRect();
+    if (!Number.isFinite(rect.top)) return;
+    // The height Canvas gave it, captured before the first change: the preview is never
+    // made shorter than it already was.
+    if (!frame.dataset.crPreviewBase) {
+        frame.dataset.crPreviewBase = String(Math.max(200, Math.round(rect.height)));
+        // How much the page already scrolled at Canvas' own height: the preview may add no
+        // more than this.
+        frame.dataset.crPreviewOverflow = String(Math.max(0, document.documentElement.scrollHeight - window.innerHeight));
+    }
+    const base = Number(frame.dataset.crPreviewBase) || 0;
+    // Document-relative, never viewport-relative: a top that moves with the scroll made the
+    // frame grow on every scroll plus mutation, which is what turned the whole page into a
+    // scrollbar.
+    const scrollY = window.scrollY || window.pageYOffset || 0;
+    const docTop = rect.top + scrollY;
+    // Anything that sits below the preview (Canvas' footer, previous/next links) has to stay
+    // on screen, or growing the frame only adds page scroll. scrollHeight cannot be used for
+    // this: it is clamped to the viewport on a short page, which reports the empty space as
+    // content below. Walk the following siblings instead.
+    const reserved = contentHeightAfter(frame, scrollY);
+    const target = Math.round(window.innerHeight - docTop - reserved - 24);
+    let height = Math.max(base, target);
+    if (frame.style.getPropertyValue("height") !== height + "px") {
+        frame.style.setProperty("height", height + "px", "important");
+    }
+    // Margins are not part of getBoundingClientRect(), and a wrapping container can add its
+    // own padding on top, so the estimate can overshoot by a few pixels - and any overshoot
+    // shows the page scrollbar. Measure what actually happened and walk back until the page
+    // is no taller than it was before the preview grew. Never below Canvas' own height.
+    const baseline = Number(frame.dataset.crPreviewOverflow) || 0;
+    for (let pass = 0; pass < 3 && height > base; pass++) {
+        const overflow = document.documentElement.scrollHeight - window.innerHeight;
+        if (overflow <= baseline) break;
+        height = Math.max(base, height - (overflow - baseline));
+        frame.style.setProperty("height", height + "px", "important");
+    }
+    // Some previews sit in a wrapper that clips them to Canvas' original height.
+    const wrapper = frame.parentElement;
+    if (wrapper && wrapper !== document.body) {
+        const max = getComputedStyle(wrapper).maxHeight;
+        if (max && max !== "none") wrapper.style.setProperty("max-height", "none", "important");
+    }
+}
+
+function watchFilePreview() {
+    if (!isFilePreviewPage()) {
+        if (filePreviewObserver) {
+            filePreviewObserver.disconnect();
+            filePreviewObserver = null;
+        }
+        return;
+    }
+    applyFilePreviewHeight();
+    if (filePreviewObserver) return;
+    // The preview frame is injected after the page's own scripts run, and Canvas redraws it
+    // on some interactions, so keep watching until we leave the page.
+    // Coalesced: a mutation callback that measures on every change would force a layout on
+    // each one, and Canvas mutates a lot.
+    filePreviewObserver = new MutationObserver(() => {
+        if (!isFilePreviewPage()) { watchFilePreview(); return; }
+        if (filePreviewRaf) return;
+        filePreviewRaf = requestAnimationFrame(() => {
+            filePreviewRaf = null;
+            applyFilePreviewHeight();
+        });
+    });
+    filePreviewObserver.observe(document.documentElement, { childList: true, subtree: true });
+    // Late injections that do not mutate what we observe, plus window resizes.
+    setTimeout(applyFilePreviewHeight, 800);
+    setTimeout(applyFilePreviewHeight, 2500);
+    if (!window.__canvasrefinedPreviewResize) {
+        window.__canvasrefinedPreviewResize = true;
+        window.addEventListener("resize", () => applyFilePreviewHeight());
+    }
+}
+
 // Persistent observer keeping both assignment nav buttons mounted;
 // the delayed re-checks cover React hydration.
 function maintainAssignmentNavButtons() {
@@ -450,6 +797,9 @@ function maintainAssignmentNavButtons() {
 }
 
 function watchSubmissionPageButton() {
+    // Quiz safe mode: the buttons only ever apply to submission/assignment pages, so the
+    // document-wide observer had no business running on an exam page.
+    if (quizSafeModeActive()) return;
     if (submissionPageButtonObserver) return;
     maintainAssignmentNavButtons();
     submissionPageButtonObserver = new MutationObserver(maintainAssignmentNavButtons);
@@ -468,7 +818,8 @@ function watchNewCanvasButton() {
         newCanvasButtonObserver.disconnect();
         newCanvasButtonObserver = null;
     }
-    if (options.hide_new_canvas !== true) return;
+    // Quiz safe mode: Canvas' own buttons stay where Canvas put them.
+    if (options.hide_new_canvas !== true || quizSafeModeActive()) return;
     removeNewCanvasButton();
     let newCanvasButtonScheduled = false;
     newCanvasButtonObserver = new MutationObserver((mutationList) => {
@@ -525,6 +876,14 @@ async function getActiveCustomBackground() {
         }
     }
 
+    // A file uploaded in the popup replaces the URL for the same "custom image" slot.
+    if (crLocalBackground) {
+        return {
+            url: crLocalBackground,
+            scale: syncOpts.customBackgroundScale || 100,
+        };
+    }
+
     if (syncOpts.customBackgroundLink && syncOpts.customBackgroundLink !== "") {
         return {
             url: syncOpts.customBackgroundLink,
@@ -573,39 +932,45 @@ function isDashboardPage() {
     return !!document.querySelector("#DashboardCard_Container");
 }
 
-// Both overlay buttons live in one fixed host appended to <body>: outside the Canvas
-// layout so "admire background" can fade the whole UI out while they (and the NASA info
-// panel) stay visible, but positioned at the bottom-right corner *of the #content area*
-// (never over the right sidebar) and kept in sync as that area resizes or scrolls.
-const OVERLAY_HOST_INSET = 24;
+// Both overlay buttons live in one fixed host: pinned to the bottom of the screen, but
+// horizontally it stops short of the right-hand column, because that is where Better Todo
+// lives and the buttons must never sit on top of it. The screen's own corner is used when
+// there is no content column, and in admire mode (where that column is faded out anyway).
+const OVERLAY_HOST_CORNER = 12;
 
-// Where the host should sit: inside the content box, clamped to the viewport so it can
-// never be scrolled out of sight.
-function overlayHostOffsets() {
-    const content = getContentMainEl();
-    const rect = content && content.getBoundingClientRect ? content.getBoundingClientRect() : null;
-    if (!rect || rect.width === 0) {
-        // No content column (or it is hidden): plain viewport corner.
-        return { right: OVERLAY_HOST_INSET, bottom: OVERLAY_HOST_INSET };
-    }
-    // clientWidth/Height (not innerWidth) exclude the scrollbar, matching the coordinate
-    // space fixed elements are positioned in.
-    const viewportW = document.documentElement.clientWidth || window.innerWidth;
-    const viewportH = document.documentElement.clientHeight || window.innerHeight;
-    const right = viewportW - rect.right + OVERLAY_HOST_INSET;
-    const bottom = viewportH - rect.bottom + OVERLAY_HOST_INSET;
-    return {
-        right: Math.max(OVERLAY_HOST_INSET, Math.round(right)),
-        bottom: Math.max(OVERLAY_HOST_INSET, Math.round(bottom)),
+// Admire-mode state.
+let admireOverlayEl = null;
+let admireActive = false;
+let admireHiddenEls = [];
+
+// How far from the viewport's right edge the host sits: the content column's right edge,
+// or the right-hand column's left edge when that comes first (some Canvas pages put the
+// sidebar inside #content). Either way the buttons stop short of Better Todo.
+function overlayHostRight() {
+    if (admireActive) return OVERLAY_HOST_CORNER;
+    const viewportW = document.documentElement.clientWidth || window.innerWidth || 0;
+    if (!viewportW) return OVERLAY_HOST_CORNER;
+    const edgeOf = (el) => {
+        const rect = el && el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+        return rect && rect.width > 0 ? rect : null;
     };
+    const content = edgeOf(getContentMainEl());
+    let limit = content ? content.right : null;
+    const sidebar = edgeOf(document.getElementById("right-side-wrapper"));
+    // Only a sidebar in the right half of the screen can be the thing to avoid; in a
+    // stacked/mobile layout it sits under the content and must be ignored.
+    if (sidebar && sidebar.left > viewportW * 0.5 && (limit == null || sidebar.left < limit)) {
+        limit = sidebar.left;
+    }
+    if (limit == null || limit > viewportW) limit = viewportW;
+    const gap = viewportW - limit;
+    return Math.max(OVERLAY_HOST_CORNER, Math.round(gap) + OVERLAY_HOST_CORNER);
 }
 
 function positionOverlayHost() {
     const host = document.getElementById("canvasrefined-overlay-host");
     if (!host) return;
-    const offsets = overlayHostOffsets();
-    host.style.right = offsets.right + "px";
-    host.style.bottom = offsets.bottom + "px";
+    host.style.right = overlayHostRight() + "px";
 }
 
 let overlayHostPositionFrame = null;
@@ -618,64 +983,41 @@ function scheduleOverlayHostPosition() {
     });
 }
 
-// Viewport listeners are bound once, however often the host is rebuilt.
+// Bound once: the horizontal anchor depends on the layout, not on scrolling.
 let overlayHostListenersBound = false;
 function bindOverlayHostListeners() {
     if (overlayHostListenersBound) return;
     overlayHostListenersBound = true;
     window.addEventListener("resize", scheduleOverlayHostPosition, { passive: true });
-    // Capture: Canvas scrolls inner containers, not only the page.
-    window.addEventListener("scroll", scheduleOverlayHostPosition, { passive: true, capture: true });
-    // Late loads (images, fonts, bfcache restores) move the content's bottom edge too.
+    // Late loads (images, fonts, bfcache restores) can move the content's right edge too.
     window.addEventListener("load", scheduleOverlayHostPosition, { passive: true });
     window.addEventListener("pageshow", scheduleOverlayHostPosition, { passive: true });
-    document.addEventListener("DOMContentLoaded", scheduleOverlayHostPosition, { passive: true });
 }
 
-// Re-position whenever the content column changes size (sidebar toggles, widgets, SPA
-// navigation). Re-observes when Canvas swaps the content element out.
-let overlayHostResizeObserver = null;
+// The content column changes width when the sidebar toggles or Canvas re-lays out.
+let overlayHostObserver = null;
 let overlayHostObservedEl = null;
-// Canvas builds the dashboard in stages (skeletons -> cards -> widgets), and the tallest
-// child can appear without the column's own box changing. Without this the first
-// measurement stuck, leaving the button too high until something forced a re-measure
-// (e.g. scrolling).
-let overlayHostMutationObserver = null;
-let overlayHostMutatedEl = null;
 function watchOverlayHostLayout() {
     const content = getContentMainEl();
-    if (!content) return;
-    if (typeof ResizeObserver === "function" && overlayHostObservedEl !== content) {
-        if (overlayHostResizeObserver) {
-            try { overlayHostResizeObserver.disconnect(); } catch (e) { /* ignore */ }
-        }
-        overlayHostResizeObserver = new ResizeObserver(() => scheduleOverlayHostPosition());
-        try {
-            overlayHostResizeObserver.observe(content);
-            overlayHostObservedEl = content;
-        } catch (e) { /* not observable */ }
+    if (!content || typeof ResizeObserver !== "function") return;
+    if (overlayHostObservedEl === content) return;
+    if (overlayHostObserver) {
+        try { overlayHostObserver.disconnect(); } catch (e) { /* ignore */ }
     }
-    if (typeof MutationObserver === "function" && overlayHostMutatedEl !== content) {
-        if (overlayHostMutationObserver) {
-            try { overlayHostMutationObserver.disconnect(); } catch (e) { /* ignore */ }
-        }
-        // rAF-throttled, so a busy dashboard still costs one measurement per frame.
-        overlayHostMutationObserver = new MutationObserver(() => scheduleOverlayHostPosition());
-        try {
-            overlayHostMutationObserver.observe(content, { childList: true, subtree: true });
-            overlayHostMutatedEl = content;
-        } catch (e) { /* not observable */ }
-    }
+    overlayHostObserver = new ResizeObserver(() => scheduleOverlayHostPosition());
+    try {
+        overlayHostObserver.observe(content);
+        overlayHostObservedEl = content;
+    } catch (e) { /* not observable */ }
 }
 
-// The first frames can still be a skeleton: re-measure a few times after mount.
-const OVERLAY_HOST_REMEASURE_DELAYS = [80, 300, 900, 2000, 4000];
+// Canvas builds the dashboard in stages, so re-measure a few times after mounting.
+const OVERLAY_HOST_REMEASURE_DELAYS = [80, 300, 900, 2000];
 function remeasureOverlayHostAfterMount() {
-    scheduleOverlayHostPosition();
+    positionOverlayHost();
     OVERLAY_HOST_REMEASURE_DELAYS.forEach(ms => {
         setTimeout(() => {
-            scheduleOverlayHostPosition();
-            // Canvas may have replaced the content element in the meantime.
+            positionOverlayHost();
             watchOverlayHostLayout();
         }, ms);
     });
@@ -683,18 +1025,19 @@ function remeasureOverlayHostAfterMount() {
 
 function crOverlayHost() {
     let host = document.getElementById("canvasrefined-overlay-host");
-    if (host) return host;
-    // At document_start the <body> may not exist yet.
-    const attachTo = document.body || document.documentElement;
-    if (!attachTo) return null;
-    host = document.createElement("div");
-    host.id = "canvasrefined-overlay-host";
-    host.style.cssText = `right:${OVERLAY_HOST_INSET}px;bottom:${OVERLAY_HOST_INSET}px;`;
-    attachTo.appendChild(host);
+    if (!host) {
+        // At document_start the <body> may not exist yet.
+        const attachTo = document.body || document.documentElement;
+        if (!attachTo) return null;
+        host = document.createElement("div");
+        host.id = "canvasrefined-overlay-host";
+        host.style.setProperty("--cr-overlay-corner", OVERLAY_HOST_CORNER + "px");
+        attachTo.appendChild(host);
+        bindOverlayHostListeners();
+        watchOverlayHostLayout();
+        remeasureOverlayHostAfterMount();
+    }
     positionOverlayHost();
-    watchOverlayHostLayout();
-    bindOverlayHostListeners();
-    remeasureOverlayHostAfterMount();
     return host;
 }
 
@@ -781,7 +1124,6 @@ function createNasaInfoOverlay() {
     icon.addEventListener("click", togglePanel);
 
     host.insertBefore(nasaInfoOverlayEl, admireOverlayEl || null);
-    scheduleOverlayHostPosition();
 }
 
 function pruneOverlayHost() {
@@ -800,9 +1142,6 @@ function removeNasaInfoOverlay() {
 // ===================== Admire background =====================
 // A button that fades the whole Canvas UI away, leaving the wallpaper, this button and
 // the NASA info panel - a "just look at my background" view.
-let admireOverlayEl = null;
-let admireActive = false;
-let admireHiddenEls = [];
 
 const ADMIRE_EXPAND_SVG = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#e2e2e2" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 3 21 3 21 9"></polyline><polyline points="9 21 3 21 3 15"></polyline><line x1="21" y1="3" x2="14" y2="10"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg>';
 const ADMIRE_COLLAPSE_SVG = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#e2e2e2" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 14 10 14 10 20"></polyline><polyline points="20 10 14 10 14 4"></polyline><line x1="14" y1="10" x2="21" y2="3"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg>';
@@ -882,7 +1221,6 @@ function createAdmireOverlay() {
         }
     });
     host.appendChild(admireOverlayEl);
-    scheduleOverlayHostPosition();
 }
 
 function removeAdmireOverlay() {
@@ -899,6 +1237,13 @@ function removeAdmireOverlay() {
 // hasActiveBackground mirrors applyCustomBackground's last result.
 let hasActiveBackground = false;
 function syncOverlayButtons() {
+    // A host removed from the page (extension reload, hostile CSS) leaves these pointing at
+    // detached nodes; drop them so the buttons can be built again.
+    if (nasaInfoOverlayEl && !nasaInfoOverlayEl.isConnected) nasaInfoOverlayEl = null;
+    if (admireOverlayEl && !admireOverlayEl.isConnected) {
+        setAdmireMode(false);
+        admireOverlayEl = null;
+    }
     if (!isDashboardPage()) {
         removeNasaInfoOverlay();
         removeAdmireOverlay();
@@ -908,6 +1253,8 @@ function syncOverlayButtons() {
     else removeNasaInfoOverlay();
     if (hasActiveBackground) createAdmireOverlay();
     else removeAdmireOverlay();
+    // New page, new layout: re-anchor the buttons clear of the right-hand column.
+    scheduleOverlayHostPosition();
 }
 
 function getSidebarStateMode(mode = getSidebarLayoutMode()) {
@@ -920,16 +1267,28 @@ function getSidebarStateKey(mode = getSidebarLayoutMode()) {
 
 async function getSidebarExpandedState(mode = getSidebarLayoutMode()) {
     const key = getSidebarStateKey(mode);
-    const result = await chrome.storage.local.get(key);
+    // storage.sync: a tiny layout preference, so it should follow the account.
+    const result = await Sync.read(key);
     return result[key] ?? false;
 }
 
 function setSidebarExpandedState(mode, expanded) {
-    chrome.storage.local.set({ [getSidebarStateKey(mode)]: expanded });
+    Sync.write({ [getSidebarStateKey(mode)]: expanded });
 }
 
 let assignments = null;
 let grades = null;
+// Local card images / background picked from disk in the popup, mirrored from storage.local
+// (see crLoadLocalImages below).
+let crLocalCardImages = {};
+let crLocalBackground = "";
+// When the request behind `grades` started, and whether a navigation invalidated it.
+// Canvas keeps one JS context across SPA navigation and recomputes course scores
+// server-side, so a promise resolved at page load used to feed every later dashboard
+// render: the badge showed an old score until a full reload.
+let gradesFetchedAt = 0;
+let gradesStale = true;
+const GRADES_MAX_AGE_MS = 60 * 1000;
 let announcements = [];
 let completed = [];
 let assignmentsDue = [];
@@ -1109,6 +1468,13 @@ function stopEntrance() {
 
 function applyAnimationSettings() {
     const root = document.documentElement;
+    // Quiz safe mode: no entrance ripple and no hover/lift effects during an exam.
+    if (quizSafeModeActive()) {
+        Object.values(ANIMATION_CLASSES).forEach((className) => root.classList.remove(className));
+        stopEntrance();
+        console.log("[Canvas Refined] animations: off (quiz safe mode)");
+        return;
+    }
     const enabled = [];
     Object.entries(ANIMATION_CLASSES).forEach(([key, className]) => {
         if (key === "cr_anim_entrance" || key === "cr_anim_stagger") return; // handled below
@@ -1241,11 +1607,16 @@ function createReminder(reminder, location) {
 }
 
 async function reminderWatch() {
-    const sync = await chrome.storage.sync.get("remind");
-    if (sync["remind"] !== true) {
+    // quiz_safe_mode is read here too: reminder mode (an unsaved Canvas domain) never loads
+    // the full option set, so options.quiz_safe_mode would not be known yet.
+    const sync = await chrome.storage.sync.get(["remind", "quiz_safe_mode"]);
+    const quizSafe = isQuizPage() && sync["quiz_safe_mode"] === true;
+    // Quiz safe mode: no assignment popups over a quiz page.
+    if (sync["remind"] !== true || quizSafe) {
         if (document.getElementById("canvasrefined-reminders")) document.getElementById("canvasrefined-reminders").style.display = "none";
         return;
     }
+    ensureContentCss();
     const container = document.getElementById("canvasrefined-reminders") || makeElement("div", document.body, { "id": "canvasrefined-reminders" });
     container.style.display = "flex";
     container.textContent = "";
@@ -1264,26 +1635,33 @@ async function reminderWatch() {
 }
 
 function updateReminders() {
+    // Quiz safe mode: no reminder bookkeeping (and no planner fetch) during an exam.
+    if (quizSafeModeActive()) return;
     if (!assignments || typeof assignments.then !== "function") return;
     const fiveDays = 1000 * 60 * 60 * 24 * 5;
     const now = (new Date()).getTime();
     const list = [];
     assignments.then(data => {
         data.forEach(item => {
-            const due = (new Date(item.plannable_date)).getTime();
             if (item.plannable_type === "announcement") return;
             // Grading rows are somebody else's deadline: never remind about them.
             if (isGradingItem(item)) return;
+            const dueDate = plannerItemDate(item);
+            if (!dueDate) return;
+            const due = dueDate.getTime();
             if (due < now) return;
             if (due > now + fiveDays * 2) return;
             // { due, title, href, hideCount }; hideCount -1 = has a submission.
-            list.push({ "d": due, "t": item.plannable.title, "h": domain + item.html_url, "c": item?.submissions?.submitted || false ? -1 : 0 });
+            list.push({ "d": due, "t": item.plannable.title, "h": canvasUrl(item.html_url), "c": item?.submissions?.submitted || false ? -1 : 0 });
         });
         insertReminders(list);
     });
 }
 
 function showExampleReminder() {
+    // Quiz safe mode: the preview must not pop up over a quiz page.
+    if (quizSafeModeActive()) return;
+    ensureContentCss();
     const location = document.getElementById("canvasrefined-reminders") || makeElement("div", document.body, { "id": "canvasrefined-reminders" });
     if (options.remind !== true) {
         location.remove();
@@ -1295,13 +1673,171 @@ function showExampleReminder() {
 }
 
 
-// The animations stylesheet is inert until a toggle adds a class to <html>, so it goes
-// in on every matching page rather than waiting for Canvas detection.
-try {
-    injectAnimationsCss();
-} catch (e) {
-    console.warn("[Canvas Refined] could not inject animations stylesheet", e);
+/*
+Nothing from this extension should touch a page that is not Canvas.
+
+content.css used to be declared in manifest.json, so ~900 rules landed on every https site
+and any site whose markup happened to match one of them (streaming players were the reported
+case) could render wrong - a black screen in the worst case. It is injected from here now,
+only where there is UI to style: Canvas pages, and the reminder container.
+
+The animations stylesheet is inert without a class on <html>, but it is Canvas markup too,
+so it waits for the same moment.
+*/
+let contentCssRequested = false;
+
+function ensureContentCss() {
+    if (contentCssRequested) return;
+    contentCssRequested = true;
+    const url = chrome.runtime.getURL("css/content.css");
+    // A <link> is inserted synchronously, and the browser holds paint until it loads, so
+    // Canvas never flashes unstyled. If a strict page CSP blocks the extension URL the link
+    // fires "error" and the stylesheet text is injected instead.
+    const link = document.createElement("link");
+    link.id = "canvasrefined-styles";
+    link.rel = "stylesheet";
+    link.href = url;
+    link.addEventListener("error", () => {
+        fetch(url)
+            .then((response) => (response.ok ? response.text() : Promise.reject(new Error("HTTP " + response.status))))
+            .then((css) => {
+                link.remove();
+                const style = document.createElement("style");
+                style.id = "canvasrefined-styles";
+                style.textContent = css;
+                (document.head || document.documentElement).appendChild(style);
+            })
+            .catch(() => { /* nothing else to try: the page keeps its own styling */ });
+    });
+    try {
+        (document.head || document.documentElement).appendChild(link);
+    } catch (e) { /* extension context gone (update/reload): nothing to style */ }
 }
+
+/*
+Dark mode keyboard shortcut: Ctrl+Shift+L (Cmd+Shift+L on macOS).
+
+A plain capture-phase keydown listener, the same mechanism as global search's Ctrl+K.
+Deliberately NOT a manifest "commands" accelerator: a browser-level binding is consumed
+before the page ever sees the key, so when Chrome refuses to hand out the combo (another
+extension already owns it) that extension swallows the press and nothing happens at all,
+with no way for the page to tell. In-page, the only thing that can steal the key is the
+site itself.
+
+The flip itself is one storage.sync write, and every open Canvas tab repaints through
+applyOptionsChanges -> toggleDarkMode(): no reload, no flash. It lives here rather than in
+the background worker because only the page knows which way to toggle - with device_dark
+on, dark follows prefers-color-scheme and the stored flag is not what the user sees.
+*/
+let crExtensionActive = false;
+let crDarkModeToastTimer = null;
+let crShortcutBusy = false;
+let crShortcutPending = false;
+
+// device_dark follows the OS; otherwise the stored flag is the truth.
+function crPrefersDarkScheme() {
+    try { return window.matchMedia("(prefers-color-scheme: dark)").matches; } catch (e) { return false; }
+}
+
+function crDarkModeShowing(sync) {
+    if (sync && sync.device_dark === true) return crPrefersDarkScheme();
+    return !!(sync && sync.dark_mode === true);
+}
+
+function crToggleDarkModeShortcut() {
+    // Serialize writes: a press that lands during the storage round trip would read the
+    // same stale value and write the same target, so it is queued instead of applied.
+    if (crShortcutBusy) {
+        crShortcutPending = true;
+        return;
+    }
+    crShortcutBusy = true;
+    // Read storage rather than options: the shortcut also fires on pages where the
+    // extension never finished starting (or never started, e.g. an unsaved domain).
+    chrome.storage.sync.get(["dark_mode", "device_dark", "auto_dark"], (sync) => {
+        const next = !crDarkModeShowing(sync);
+        const payload = { dark_mode: next };
+        // A manual toggle has to stick: device_dark would keep overriding it, and the
+        // auto_dark timer rewrites dark_mode on its next minute tick.
+        if (sync.device_dark === true) payload.device_dark = false;
+        if (sync.auto_dark === true) payload.auto_dark = false;
+        // Say so in the toast: dropping someone's schedule without a word is worse
+        // than the extra clause.
+        const droppedAuto = payload.device_dark === false || payload.auto_dark === false;
+        chrome.storage.sync.set(payload, () => {
+            crShortcutBusy = false;
+            // Quiz safe mode promises a stock Canvas exam page: flip the setting, but
+            // do not drop an overlay on top of a quiz. Elsewhere on the web only a
+            // dropped schedule is worth a toast, being the sole evidence of it.
+            if (!quizSafeModeActive() && (crExtensionActive || droppedAuto)) {
+                crShowDarkModeToast(next, droppedAuto);
+            }
+            // Apply a press that arrived mid-write now that the value has landed.
+            if (crShortcutPending) {
+                crShortcutPending = false;
+                crToggleDarkModeShortcut();
+            }
+        });
+    });
+}
+
+// Short, self-expiring confirmation: the stylesheet swap is instant, so on a page with
+// few dark mode surfaces the toggle would otherwise look like it did nothing.
+function crShowDarkModeToast(darkOn, droppedAuto) {
+    const host = document.body || document.documentElement;
+    if (!host) return;
+    // A fresh node every time: a live region is only announced once it exists, and the
+    // text must not linger in the page (find-in-page, select-all, screen readers) after
+    // it has faded out.
+    document.getElementById("canvasrefined-darkmode-toast")?.remove();
+    clearTimeout(crDarkModeToastTimer);
+
+    const toast = document.createElement("div");
+    toast.id = "canvasrefined-darkmode-toast";
+    toast.setAttribute("role", "status");
+    toast.setAttribute("aria-live", "polite");
+    toast.dataset.dark = darkOn ? "true" : "false";
+    host.appendChild(toast);
+
+    let label = darkOn
+        ? (chrome.i18n.getMessage("dark_mode_on") || "Dark mode on")
+        : (chrome.i18n.getMessage("dark_mode_off") || "Dark mode off");
+    if (droppedAuto) label += " - " + (chrome.i18n.getMessage("dark_mode_auto_off") || "auto mode off");
+    toast.textContent = label;
+
+    // Next frame, so the fade actually starts from the hidden state.
+    requestAnimationFrame(() => {
+        if (toast.isConnected) toast.classList.add("canvasrefined-darkmode-toast-visible");
+    });
+    crDarkModeToastTimer = setTimeout(() => toast.remove(), 1800);
+    console.log("[Canvas Refined] dark mode shortcut ->", label);
+}
+
+const CR_DARK_SHORTCUT_KEY = "l";
+
+function crIsEditableTarget(el) {
+    if (!el || !el.tagName) return false;
+    const tag = el.tagName.toLowerCase();
+    if (tag === "input" || tag === "textarea" || tag === "select") return true;
+    return el.isContentEditable === true;
+}
+
+function crOnDarkShortcutKey(e) {
+    if (!e.key || e.key.toLowerCase() !== CR_DARK_SHORTCUT_KEY) return;
+    if (!e.shiftKey || e.altKey) return;
+    // Cmd on macOS stands in for Ctrl.
+    if (!e.ctrlKey && !e.metaKey) return;
+    // Quiz safe mode: leave the chord to the page rather than swallowing it in capture
+    // phase. The theme can still be flipped from the popup.
+    if (quizSafeModeActive()) return;
+    // Typing wins: never eat a character someone is entering in an editor or a form.
+    if (crIsEditableTarget(e.target)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    crToggleDarkModeShortcut();
+}
+
+document.addEventListener("keydown", crOnDarkShortcutKey, true);
 
 // Canvas detection: empty list auto-adds the first canvas, otherwise ask once per domain.
 isDomainCanvasPage();
@@ -1534,8 +2070,18 @@ function showCanvasPrompt(courses) {
 }
 
 function startExtension() {
+    crExtensionActive = true;
+    // Before anything else: the stylesheet this page's UI depends on.
+    ensureContentCss();
+    try {
+        injectAnimationsCss();
+    } catch (e) {
+        console.warn("[Canvas Refined] could not inject animations stylesheet", e);
+    }
     // run first so a crash below can't block it
     const removeFooter = () => {
+        // Quiz safe mode: Canvas' own footer stays on a quiz page.
+        if (quizSafeModeActive()) return;
         const footer = document.querySelector('footer#footer.ic-app-footer, footer#footer');
         if (footer) footer.remove();
     };
@@ -1549,11 +2095,13 @@ function startExtension() {
             removeFooter();
         });
     });
-    footerObserver.observe(document.documentElement, { childList: true, subtree: true });
+    // No point running a document-wide observer for a footer we are not allowed to touch.
+    if (!quizSafeModeActive()) footerObserver.observe(document.documentElement, { childList: true, subtree: true });
 
     // Watchers start before the async storage callbacks, so a later throw can't block them.
     setupNavigationListener();
     applyHideAssignmentSidebar();
+    watchFilePreview();
     watchSubmissionPageButton();
 
     toggleDarkMode();
@@ -1565,6 +2113,9 @@ function startExtension() {
     });
 
     chrome.storage.sync.get(null, result => {
+        // Drop the chunk bookkeeping keys CRSync leaves for large values; they are not
+        // settings and would only add noise to `options`.
+        Object.keys(result).forEach(key => { if (Sync.isChunkKey(key)) delete result[key]; });
         options = { ...options, ...result };
         applyTodoAlternateColors();
         toggleAutoDarkMode();
@@ -1577,10 +2128,12 @@ function startExtension() {
         changeFavicon();
         updateReminders();
         applyCustomBackground();
+        crLoadLocalImages();
         setupMobileNavStyle();
         ensureBetterSidebar();
         applyHideSidebar();
         watchSequenceFooter();
+        watchFilePreview();
         watchProfileLogoutPageButton();
         watchGradeAnalytics();
         setupPersonalDetailsHiding();
@@ -1595,13 +2148,14 @@ function startExtension() {
         setTimeout(() => runDarkModeFixer(false), 4500);
     });
 
-    // Custom CSS lives in storage.local: sync's 8KB per-item quota dropped long stylesheets.
+    // Custom CSS is mirrored into storage.sync with chunking by CRSync, but the local copy
+    // stays authoritative for this device (it is rewritten on every keystroke).
     chrome.storage.local.get("custom_styles", local => {
         if (local && local["custom_styles"] !== undefined) {
             options = { ...options, custom_styles: local["custom_styles"] };
             applyAestheticChanges();
         } else {
-            chrome.storage.sync.get("custom_styles", sync => {
+            Sync.read("custom_styles").then(sync => {
                 if (sync && sync["custom_styles"]) {
                     chrome.storage.local.set({ custom_styles: sync["custom_styles"] });
                     options = { ...options, custom_styles: sync["custom_styles"] };
@@ -1615,12 +2169,18 @@ function startExtension() {
 
     chrome.storage.onChanged.addListener(applyOptionsChanges);
 
+    // Preload Better Todo subtasks (storage.sync) so the first list render has them ready.
+    todoSubtasksLoad();
+
     console.log("Canvas Refined - running");
 }
 
 function applyOptionsChanges(changes) {
     let rewrite = {};
     Object.keys(changes).forEach(key => {
+        // c1:* items are CRSync's chunk bookkeeping for a value that outgrew one sync
+        // item, not settings; the owning key still arrives through Sync.read.
+        if (Sync.isChunkKey(key)) return;
         rewrite[key] = changes[key].newValue;
     });
     options = { ...options, ...rewrite };
@@ -1635,6 +2195,10 @@ function applyOptionsChanges(changes) {
 			case "device_dark":
 				toggleDarkMode();
 				applyTodoAlternateColors();
+				// Widgets are plain CSS (they read --bc* from :root), so the stylesheet swap above
+				// restyles them. Canvas-drawn charts are the exception: they resolve their ink
+				// colour with getComputedStyle at paint time, so they need an explicit redraw.
+				if (gradeAnalyticsActive() && gaOpen && gaData) renderGradeAnalytics();
 				if (options.todo_ignore_card_colors && options.better_todo && document.getElementById("better-todo-main")) {
 					clearTodoList();
 					createTodoSections(document.querySelector("#canvasrefined-todo-list"));
@@ -1781,6 +2345,14 @@ function applyOptionsChanges(changes) {
 			case "custom_cards_2":
 			case "custom_cards_3":
 				customizeCards();
+				// Card colours are baked into the todo rows (strip, course name) and the
+				// progress rings, so a palette change has to rebuild the list to be seen.
+				if (document.getElementById("better-todo-main")) {
+					moreAnnouncementCount = 0;
+					moreAssignmentCount = 0;
+					clearTodoList();
+					createTodoSections(document.querySelector("#canvasrefined-todo-list"));
+				}
 				break;
 			case "todo_sections_persist":
 				// Persistence is opt-in: the moment it turns on, adopt the session's collapses;
@@ -1803,6 +2375,7 @@ function applyOptionsChanges(changes) {
 			case "todo_ignore_card_colors":
 			case "todo_remove_icons":
 			case "todo_show_scores":
+			case "todo_subtasks":
 			case "custom_cards_3":
 				if (options.better_todo && document.getElementById("better-todo-main")) {
 					moreAnnouncementCount = 0;
@@ -1855,13 +2428,21 @@ function applyOptionsChanges(changes) {
 			case "gpa_calc_height":
 			case "gpa_calc_align":
 			case "gpa_calc_weighted":
-			case "gpa_calc_cumulative":
 			case "gpa_calc_show_on_hover":
 				if (!grades) getGrades();
 				setupGPACalc();
 				updateGpaHoverBlur();
+				// The open calculator mirrors the weighted column, so keep it in step.
+				syncGpaWeightSection(document.getElementById("canvasrefined-gpa-modal"));
 				// GPA elements take part in the grid layout, so regenerate the grid CSS.
 				refreshCardGridLayout();
+				break;
+			case "gpa_calc_ap_bonus":
+			case "gpa_calc_honors_bonus":
+				// Honour points changed (here, or from an applied theme): redo the maths and keep
+				// the dialog's boxes showing what is actually stored.
+				calculateGPA2();
+				syncGpaWeightSection(document.getElementById("canvasrefined-gpa-modal"));
 				break;
 			case "gpa_calc_bounds":
 				calculateGPA2();
@@ -1968,12 +2549,33 @@ function applyOptionsChanges(changes) {
             case "card_transparency":
             case "card_opacity":
             case "card_blur":
+            case "mail_opacity":
+            case "mail_blur":
                 applyCustomBackground();
                 break;
+            case "canvas_mail":
+                // Turning the new inbox on/off changes whether its glass knobs apply at all.
+                applyCustomBackground();
+                break;
+			case "gpa_advanced": {
+				const modal = document.getElementById("canvasrefined-gpa-modal");
+				if (modal) {
+					applyGpaAdvancedMode(modal);
+					renderGpaBoundsEditor(modal.querySelector(".cr-gpa-modal-bounds"), gpaEditorCourseId);
+				}
+				break;
+			}
+			case "open_in_new_tabs":
+				applyLinkTargets();
+				break;
+			case "todo_streaks":
+				crStreakRender();
+				break;
 			case "better_todo":
 				if (options.better_todo) {
 					setupBetterTodo();
-				} else {
+				} else if (!isQuizTakePage()) {
+					// A live attempt is not worth reloading for a toggle that cannot show there.
 					window.location.reload();
 				}
                     break;
@@ -1998,7 +2600,7 @@ function applyOptionsChanges(changes) {
                 }
 			case "better_sidebar":
 				// Either direction reloads for a clean mount; the old-value guard prevents a reload loop.
-				if (changes["better_sidebar"]?.oldValue !== options.better_sidebar) {
+				if (changes["better_sidebar"]?.oldValue !== options.better_sidebar && !isQuizTakePage()) {
 					window.location.reload();
 					break;
 				}
@@ -2017,8 +2619,10 @@ function applyOptionsChanges(changes) {
                 if (gradeAnalyticsActive() && gaOpen && gaData) renderGradeAnalytics();
                 break;
             case "quiz_safe_mode":
-                // Feature gating changes on quiz pages; reload to apply cleanly.
-                if (isQuizPage()) window.location.reload();
+                // Feature gating changes on quiz pages; reload to apply cleanly. Never
+                // during an attempt: rebuilding the page mid-exam is worse than the new
+                // setting simply landing on the next page load.
+                if (isQuizPage() && !isQuizTakePage()) window.location.reload();
                 break;
             case "notes_suppressor":
                 applyNotesSuppressor();
@@ -2046,6 +2650,7 @@ function resetBetterSidebarLayout() {
     document.getElementById("right-side-wrapper")?.style.removeProperty("flex");
     document.getElementById("right-side-wrapper")?.style.removeProperty("width");
     document.getElementById("right-side-wrapper")?.style.removeProperty("max-width");
+    document.getElementById("right-side-wrapper")?.style.removeProperty("min-width");
     document.querySelector(".ic-Layout-contentWrapper")?.style.removeProperty("display");
     document.querySelector(".ic-Layout-contentWrapper")?.style.removeProperty("align-items");
     document.querySelector(".ic-Layout-contentWrapper")?.style.removeProperty("min-width");
@@ -2079,7 +2684,11 @@ function ensureBetterSidebar() {
 
 async function applyCustomBackground() {
     // Quiz safe mode: leave the background untouched.
-    if (quizSafeModeActive()) return;
+    if (quizSafeModeActive()) {
+        document.getElementById("canvasrefined-background")?.remove();
+        hasActiveBackground = false;
+        return;
+    }
     let style = document.querySelector("#canvasrefined-background") || document.createElement('style');
     style.id = "canvasrefined-background";
 
@@ -2112,6 +2721,12 @@ async function applyCustomBackground() {
     const cardOpacity = Math.max(0, Math.min(100, Number(options.card_opacity ?? 80)));
     const cardBlur = Math.max(0, Math.min(30, Number(options.card_blur ?? 8)));
     const cardTransparent = 100 - cardOpacity;
+    // Canvas Mail Refined paints a full-screen surface of its own, so a custom background
+    // only shows through it when the Inbox opacity slider is dialled down (Styles page).
+    // With the new inbox off there is nothing to style, and 100% is a no-op. The blur half
+    // is applied by canvas-mail.js, which owns the overlay's inline styles.
+    const mailOn = options.canvas_mail === true;
+    const mailOpacity = mailOn ? Math.max(0, Math.min(100, Number(options.mail_opacity ?? 100))) : 100;
     // Solid colour: one flat fill, no image rules. The transparency opt-in is not
     // about the colour - it decides whether the page's surfaces turn see-through over
     // it (the glass treatment an image background always gets).
@@ -2454,6 +3069,40 @@ async function applyCustomBackground() {
                 ? `background: none !important;`
                 : `background: var(--bcbackground-0) !important;`}
         }
+        /* Widgets follow the cards: otherwise a glass card grid sits next to a row of
+           opaque widget slabs. Same surface, same blur, so they read as one material. */
+        ${cardTransparency ? `
+        .canvasrefined-widget-card,
+        .canvasrefined-dashboard-notes {
+            background-color: color-mix(in srgb, var(--bcbackground-0), transparent ${cardTransparent}%) !important;
+            backdrop-filter: blur(${cardBlur}px) saturate(120%) !important;
+            -webkit-backdrop-filter: blur(${cardBlur}px) saturate(120%) !important;
+        }
+        /* Breathing and Daily Quote paint an accent gradient over the surface: keep the
+           tint, drop the opaque fill (the base colour above shows through). */
+        .canvasrefined-widget-card.canvasrefined-breathing {
+            background-image: linear-gradient(160deg, color-mix(in srgb, #6ea8ff 14%, transparent), transparent) !important;
+        }
+        .canvasrefined-widget-card.canvasrefined-quotes {
+            background-image: linear-gradient(150deg, color-mix(in srgb, #b98cff 14%, transparent), transparent) !important;
+        }
+        /* One glass layer per widget: the panel inside the notes card must not stack a
+           second tint and blur on top of it. */
+        .canvasrefined-dashboard-notes .canvasrefined-notes-surface,
+        .canvasrefined-dashboard-notes .canvasrefined-notes-toolbar {
+            background: transparent !important;
+            backdrop-filter: none !important;
+            -webkit-backdrop-filter: none !important;
+        }
+        ` : ""}
+        /* Canvas Mail Refined: one knob scales every inbox surface (see --cr-mail-alpha in
+           content.css), so the wallpaper shows through the whole inbox instead of only in
+           the gaps. Left at 100% it is byte-for-byte the old appearance. The blur is not set
+           here: canvas-mail.js owns the overlay's inline background/backdrop-filter, and an
+           inline !important declaration beats any stylesheet rule. */
+        #canvasrefined-mail-root.cr-mail {
+            --cr-mail-alpha: ${mailOpacity}%;
+        }
         tr.student_assignment.assignment_graded.editable > * {
             border:none!important
         }`; 
@@ -2522,6 +3171,9 @@ function syncDashboardLoadingState() {
     dc.classList.toggle("cr-loading", !hasRealCards);
 }
 function checkDashboardReady() {
+    // Quiz safe mode: nothing here can match a quiz page (no #DashboardCard_Container), so
+    // skip installing the document-wide observer in the first place.
+    if (quizSafeModeActive()) return;
     const isDashboard = () => current_page == "/" || current_page == "" || /^\/courses\/(\d+)(?:\/|$)/.test(current_page);
 
     const callback = (mutationList) => {
@@ -2569,6 +3221,11 @@ function checkDashboardReady() {
                         setupGPACalc();
                         loadAllSimpleWidgets();
                         showUpdateMsg();
+                        // Self-heal stale card entries: a course Canvas no longer shows as a
+                        // card should not linger in the Cards menu or the GPA calculator.
+                        if (options.card_method_dashboard === true) {
+                            getCardsFromDashboard().catch(() => {});
+                        }
                     }
                 }
 
@@ -2613,8 +3270,13 @@ function recieveMessage(request, sender, sendResponse) {
                 getCards().then(() => sendResponse(true)).catch(() => sendResponse(true));
             }
             return true; // keep the message channel open for async sendResponse
-        case ("setcolors"): changeColorPreset(request.options); sendResponse(true); break;
+        case ("setcolors"): {
+            // Quiz safe mode: popup actions must not restyle a quiz page.
+            if (quizSafeModeActive()) { sendResponse(false); break; }
+            changeColorPreset(request.options); sendResponse(true); break;
+        }
         case ("getcolors"): getCardColors().then(colors => sendResponse(colors)); return true; // keep the message channel open for async sendResponse
+        case ("getcolorsmap"): getCardColorMap().then(map => sendResponse(map)); return true; // per-course colours, for theme snapshots
         case ("getGridCardCount"): {
             // Only cards actually rendered and not display:none occupy grid cells; null = no dashboard here.
             try {
@@ -2627,10 +3289,19 @@ function recieveMessage(request, sender, sendResponse) {
             }
             break;
         }
-        case ("inspect"): sendResponse(inspectDarkMode(true)); break;
-        case ("previewCelebration"): sendResponse(runCelebrationPreview()); break;
-        case ("fixdm"): sendResponse(runDarkModeFixer(true)); break;
+        // Dark mode inspector/fixer rewrite inline styles across every element, and the
+        // celebration preview injects confetti over the page: none of that on a quiz page.
+        // The inspector's reply is printed verbatim by the popup, so it explains itself.
+        case ("inspect"): sendResponse(quizSafeModeActive()
+            ? { "selectors": chrome.i18n.getMessage("quiz_safe_tool_blocked") || "Quiz Safe Mode is on for this page, so this tool is disabled here.", "time": 0 }
+            : inspectDarkMode(true)); break;
+        case ("previewCelebration"): if (quizSafeModeActive()) { sendResponse(false); break; } sendResponse(runCelebrationPreview()); break;
+        case ("fixdm"): sendResponse(quizSafeModeActive() ? { "path": "canvasrefined-none", "time": "" } : runDarkModeFixer(true)); break;
 		case ("updateBackground"): applyCustomBackground(); sendResponse(true); break;
+        case ("clearCanvasMailCache"):
+            try { if (typeof window.__crCanvasMailClearCache === "function") window.__crCanvasMailClearCache(); } catch (e) { /* Canvas Mail not mounted */ }
+            sendResponse(true);
+            break;
         case ("clearPlannerCache"):
             // Clear planner cache: refetch and re-render every consumer in this tab.
             (async () => {
@@ -2710,6 +3381,35 @@ function inspectDarkMode(withOutput = false) {
     return { "selectors": output === "" ? "no gaps determined" : output, "time": performance.now() - time };
 }
 
+/*
+Per-course card colours straight from Canvas: { "123": "#rrggbb" }.
+
+Theme snapshots need this shape rather than the positional palette getCardColors() returns:
+a revert has to put each course's own colour back. Reading the API also means the answer
+covers every course Canvas knows about, whether or not the card is on screen, and does not
+depend on the cached colours (custom_cards_3) being populated - that cache is only filled
+when tab icons, Better Todo or Better Sidebar are on, which is exactly why a revert used to
+leave some cards on the theme's colours.
+*/
+async function getCardColorMap() {
+    const map = {};
+    try {
+        const response = await pageFetch(domain + "/api/v1/users/self/colors", {
+            headers: { "accept": "application/json" }
+        });
+        if (!response.ok) return map;
+        const data = await response.json();
+        const colors = (data && data.custom_colors) || {};
+        Object.keys(colors).forEach(key => {
+            const match = key.match(/^course_(\d+)$/);
+            if (match) map[match[1]] = colors[key];
+        });
+    } catch (e) {
+        // Leave the map empty: the snapshot then falls back to the cached colours.
+    }
+    return map;
+}
+
 async function getCardColors() {
     // Same order changeColorPreset applies palettes with, so exports map back to courses.
     const { cards, apiColors } = await getPaletteCards();
@@ -2719,8 +3419,48 @@ async function getCardColors() {
         : (apiColors["course_" + card.href.split("courses/")[1]] || "#ffffff"));
 }
 
-function getCardsFromDashboard() {
+// How long the dashboard must hold still before its card list is trusted for pruning.
+const CARD_PRUNE_SETTLE_MS = 400;
+
+// Course ids Canvas is currently showing as cards, or null when that list cannot be
+// trusted to be complete: no dashboard here, nothing rendered yet, a card without a
+// usable course link (mid-render), or the card limit reached (Canvas may hold back cards).
+function reliableDashboardCardIds(cardList) {
+    if (!document.querySelector("#DashboardCard_Container")) return null;
+    if (!cardList || cardList.length === 0) return null;
+    if (cardList.length >= (options["card_limit"] || 25)) return null;
+    const ids = new Set();
+    for (const card of cardList) {
+        const href = card.querySelector(".ic-DashboardCard__link")?.getAttribute("href") || "";
+        const match = href.match(/courses\/(\d+)/);
+        if (!match) return null;
+        ids.add(match[1]);
+    }
+    return ids.size === cardList.length ? ids : null;
+}
+
+function sameCardIdSet(a, b) {
+    if (!a || !b || a.size !== b.size) return false;
+    for (const id of a) {
+        if (!b.has(id)) return false;
+    }
+    return true;
+}
+
+async function getCardsFromDashboard() {
     console.log("getting cards from dashboard")
+    // Two agreeing scans, CARD_PRUNE_SETTLE_MS apart, are the only state in which the card
+    // list is trusted to have settled: Canvas draws cards progressively, and pruning against
+    // a half-rendered list threw away the custom names, images, links and GPA data of cards
+    // it had not drawn yet (see the note further down).
+    const firstIds = reliableDashboardCardIds(document.querySelectorAll(".ic-DashboardCard"));
+    let pruneIds = null;
+    if (firstIds) {
+        await new Promise(resolve => setTimeout(resolve, CARD_PRUNE_SETTLE_MS));
+        const settledIds = reliableDashboardCardIds(document.querySelectorAll(".ic-DashboardCard"));
+        if (sameCardIdSet(firstIds, settledIds)) pruneIds = settledIds;
+    }
+
     const dashboard_cards = document.querySelectorAll(".ic-DashboardCard");
     return new Promise(resolve => {
     chrome.storage.sync.get(["custom_cards", "custom_cards_2", "custom_cards_3"], storage => {
@@ -2731,7 +3471,11 @@ function getCardsFromDashboard() {
         let count = 0;
         try {
             dashboard_cards.forEach(card => {
-                const id = card.querySelector(".ic-DashboardCard__link").href.split("courses/")[1];
+                // A card mid-render has no course link yet; skip it instead of throwing on
+                // null.href (which aborted the rest of the cards for this pass).
+                const link = card.querySelector(".ic-DashboardCard__link");
+                const id = link && link.href ? link.href.split("courses/")[1] : "";
+                if (!id) return;
                 if (count >= (options["card_limit"] || 25)) return;
 
                 if (!cards[id]) {
@@ -2773,11 +3517,22 @@ function getCardsFromDashboard() {
 
             if (count === 0) return;
 
-            // Card entries are never deleted from the DOM here. The dashboard can be
-            // mid-render or show fewer cards than the user has (card limit, hidden
-            // sections), and deleting the "missing" ones threw away their custom names,
-            // images, links and GPA data. Stale entries are pruned by getCards() below,
-            // which works from the full course list instead.
+            // Extras: entries for courses Canvas no longer shows as cards (unfavorited,
+            // dropped from a term, or left over from the API path in getCards(), which
+            // stores every enrollment). Only pruned on a settled, complete card list, so a
+            // mid-render dashboard can never delete a card's custom names, images, links or
+            // GPA data. Entries cached for another Canvas instance are never touched.
+            if (pruneIds) {
+                Object.keys(cards).forEach(key => {
+                    if (pruneIds.has(String(key))) return;
+                    if (cards_3[key] && cards_3[key].url !== domain) return;
+                    console.log("Pruning stale card " + key + " from custom_cards...", cards[key]);
+                    delete cards[key];
+                    if (cards_2[key]) delete cards_2[key];
+                    if (cards_3[key]) delete cards_3[key];
+                    newCards = true;
+                });
+            }
 
         } catch (e) {
             console.log("Error getting dashboard cards\n", e);
@@ -2975,8 +3730,8 @@ function getTodoTimeframePastDays() {
 
 // Before start of today (matches the Overdue group); overdue work bypasses the window.
 function isTodoOverdueItem(item) {
-    const due = new Date(item?.plannable_date);
-    if (isNaN(due.getTime())) return false;
+    const due = plannerItemDate(item);
+    if (!due) return false;
     due.setHours(0, 0, 0, 0);
     const today = new Date();
     today.setHours(0, 0, 0, 0);
@@ -2994,14 +3749,14 @@ function applyTodoTimeframe(items, lenientPast) {
     const pastDays = getTodoTimeframePastDays();
     const cutoff = now + ((betterTodoTimeframeOffset + 1) * days - pastDays) * dayMs;
     if (lenientPast === true && betterTodoTimeframeOffset <= 0) {
-        return items.filter(item => isGradingItem(item) || new Date(item.plannable_date).getTime() <= cutoff);
+        return items.filter(item => isGradingItem(item) || plannerItemTime(item) <= cutoff);
     }
     const windowStart = now + (betterTodoTimeframeOffset * days - pastDays) * dayMs;
     return items.filter(item => {
         // Grading work has no student-facing due date, so the timeframe never hides it.
         if (isGradingItem(item)) return true;
         if (lenientPast !== true && isTodoOverdueItem(item)) return true;
-        const t = new Date(item.plannable_date).getTime();
+        const t = plannerItemTime(item);
         return t > windowStart && t <= cutoff;
     });
 }
@@ -3059,6 +3814,34 @@ const TODO_SUB_ASSIGNMENT_TYPES = ["sub_assignment"];
 // Work waiting to be graded (teachers/TAs). It comes from Canvas' "to do" endpoint
 // and is cached next to the planner items, see the planner items section below.
 const TODO_GRADING_TYPE = "grading";
+/*
+A to-do item's date. Canvas does not always put a usable date in plannable_date: a
+discussion whose teacher only set an "available until" (lock) date can arrive with none, or
+with a todo_date that is not a deadline. Without a fallback those items were dropped by the
+timeframe filter and simply never showed up, so walk the fields Canvas does fill in.
+Order matters: a real due date wins, an "available until" date is the last resort.
+*/
+const TODO_DATE_FALLBACK_FIELDS = ["due_at", "todo_date", "available_until", "lock_at"];
+
+function plannerItemDate(item) {
+    const direct = item && item.plannable_date ? new Date(item.plannable_date) : null;
+    if (direct && !Number.isNaN(direct.getTime())) return direct;
+    const plannable = (item && item.plannable) || {};
+    for (const field of TODO_DATE_FALLBACK_FIELDS) {
+        const value = plannable[field];
+        if (!value) continue;
+        const date = new Date(value);
+        if (!Number.isNaN(date.getTime())) return date;
+    }
+    return null;
+}
+
+// Sort helper: undated items go last instead of poisoning the comparison with NaN.
+function plannerItemTime(item) {
+    const date = plannerItemDate(item);
+    return date ? date.getTime() : Infinity;
+}
+
 function isTodoTaskType(item) {
     const t = String(item.plannable_type || "").toLowerCase();
     return t === "assignment"
@@ -3616,7 +4399,7 @@ function renderProgressRings(container, scopedData) {
     } else {
         allAssignments = taskItems.filter(item => {
             if (!isDone(item) && isTodoOverdueItem(item)) return true;
-            const t = new Date(item.plannable_date).getTime();
+            const t = plannerItemTime(item);
             return t > bounds.start && t <= bounds.end;
         });
     }
@@ -3804,6 +4587,19 @@ function normalizeTaskLink(link) {
     if (/^https?:\/\//i.test(link)) return link;
     if (link.startsWith("//")) return "https:" + link;
     return domain + (link.startsWith("/") ? link : "/" + link);
+}
+
+// Canvas is inconsistent about html_url: planner items hand back a path
+// ("/courses/1/assignments/2") while the grading todo endpoint hands back a full URL
+// ("https://host/courses/1/gradebook/speed_grader?assignment_id=2"). Prefixing the
+// domain unconditionally turned those into "https://hosthttps://host/courses/...".
+// Anchors that may hold either shape go through this instead of `domain + html_url`.
+function canvasUrl(url) {
+    const h = String(url == null ? "" : url).trim();
+    if (!h) return "";
+    if (/^[a-z][a-z0-9+.-]*:/i.test(h)) return h; // already absolute (http:, https:, mailto:)
+    if (h.startsWith("//")) return "https:" + h;
+    return domain + (h.startsWith("/") ? h : "/" + h);
 }
 
 function customTaskHref(item) {
@@ -4195,10 +4991,411 @@ function dueGroupLabel(key) {
     return known[key] ? getMsg(known[key], key) : key;
 }
 
+/*
+Assignment streaks (lives above the Better Todo list).
+
+A day counts once every assignment, quiz, discussion and personal task due that day is
+submitted or checked off. A day with nothing due passes, so an empty weekend never breaks
+a run. History is one status per day in storage.local (per device, not synced) so the
+streak survives closing the tab: today is evaluated live, and past days are settled as
+soon as planner data covers them (PLANNER_LOOKBACK_DAYS is a full year).
+*/
+const CR_STREAK_STORAGE_KEY = "cr_streak_v1";
+const CR_STREAK_RISK_HOUR = 16;      // local time after which an unfinished day is "at risk"
+const CR_STREAK_KEEP_DAYS = 400;     // history retention, and the walk-back cap
+const CR_STREAK_WORK_TYPES = ["assignment", "quiz", "discussion_topic", "planner_note"];
+
+// Streak length -> flame. The colour climbs from ember to prism; the label is the flavour
+// text shown next to the count.
+const CR_STREAK_TIERS = [
+    { min: 0, label: "Kindling", color: "#ff9f45" },
+    { min: 3, label: "On Fire", color: "#ff6b35" },
+    { min: 7, label: "Blazing", color: "#ff2d55" },
+    { min: 14, label: "Violet Flame", color: "#b06cff" },
+    { min: 30, label: "Blue Flame", color: "#3ea6ff" },
+    { min: 60, label: "Jade Flame", color: "#2ee6a8" },
+    { min: 100, label: "Prism", color: "#a855f7" },
+    { min: 365, label: "Eternal", color: "#ffd75e" },
+];
+
+let crStreakState = null;        // { days: { "YYYY-MM-DD": "done"|"missed"|"none" }, best, totalDone }
+let crStreakLoadPromise = null;
+let crStreakSaveTimer = null;
+let crStreakRenderQueued = false;
+let crStreakTickTimer = null;
+
+// Local calendar day, not UTC: a streak is about the user's own midnight.
+function crStreakDayKey(value) {
+    const d = value instanceof Date ? value : new Date(value);
+    if (Number.isNaN(d.getTime())) return "";
+    return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+}
+
+// Only the user's own work: grading queues, peer reviews and sub-assignments belong to
+// somebody else's day, and announcements are not work at all.
+function crStreakIsOwnWork(item) {
+    if (!item) return false;
+    if (item.planner_override?.custom === true) return true;
+    return CR_STREAK_WORK_TYPES.includes(String(item.plannable_type || "").toLowerCase());
+}
+
+function crStreakItemDone(item) {
+    const done = item.submissions?.submitted === true || item.planner_override?.marked_complete === true;
+    return done && !isPinnedIncomplete(item);
+}
+
+function crStreakTier(streak) {
+    let tier = CR_STREAK_TIERS[0];
+    for (const candidate of CR_STREAK_TIERS) {
+        if (streak >= candidate.min) tier = candidate;
+    }
+    return tier;
+}
+
+function crStreakLoad() {
+    if (crStreakState) return Promise.resolve(crStreakState);
+    if (crStreakLoadPromise) return crStreakLoadPromise;
+    crStreakLoadPromise = Sync.read(CR_STREAK_STORAGE_KEY).then(stored => {
+        const raw = stored && stored[CR_STREAK_STORAGE_KEY];
+        crStreakState = {
+            days: raw && typeof raw.days === "object" && raw.days ? raw.days : {},
+            best: Number.isFinite(raw?.best) ? raw.best : 0,
+            totalDone: Number.isFinite(raw?.totalDone) ? raw.totalDone : 0,
+            // First day the feature ran: history is only settled from here, so a fresh
+            // install does not retroactively "pass" the whole planner lookback window.
+            startedOn: typeof raw?.startedOn === "string" ? raw.startedOn : "",
+            // Highest tier already celebrated, so crossing one fires the effect once.
+            lastTier: Number.isFinite(raw?.lastTier) ? raw.lastTier : null,
+        };
+        return crStreakState;
+    }).catch(() => {
+        crStreakState = { days: {}, best: 0, totalDone: 0, startedOn: "", lastTier: null };
+        return crStreakState;
+    });
+    return crStreakLoadPromise;
+}
+
+// Writes are coalesced: the todo list re-renders often, and history only changes at most
+// once per day plus today's progress.
+let crStreakLastWritten = "";
+function crStreakSave() {
+    if (!crStreakState) return;
+    clearTimeout(crStreakSaveTimer);
+    crStreakSaveTimer = setTimeout(() => {
+        crStreakSaveTimer = null;
+        if (!crStreakState) return;
+        try {
+            const payload = JSON.stringify(crStreakState);
+            crStreakLastWritten = payload;
+            // storage.sync so earned history follows the account. sync's 8 KB per-item cap
+            // is handled by CRSync (chunked when a long streak history outgrows one item).
+            Sync.write({ [CR_STREAK_STORAGE_KEY]: JSON.parse(payload) });
+        } catch (e) { /* storage full or gone: the in-memory streak still works */ }
+    }, 1500);
+}
+
+// End of the local day that contains `value`, as a timestamp (its next midnight).
+function crStreakDayEnd(value) {
+    const d = new Date(value instanceof Date ? value.getTime() : value);
+    if (Number.isNaN(d.getTime())) return 0;
+    d.setHours(24, 0, 0, 0);
+    return d.getTime();
+}
+
+// Collapse planner items into per-day totals, settle any past day we can now judge, and
+// leave today live so the card can show progress and risk.
+//
+// `dataFetchedAt` is when the planner snapshot behind `items` was fetched. A past day can
+// only be judged by a snapshot newer than the end of that day.
+function crStreakApplyItems(state, items, now, dataFetchedAt = 0) {
+    const todayKey = crStreakDayKey(now);
+    const byDay = new Map();
+    for (const item of items || []) {
+        if (!crStreakIsOwnWork(item)) continue;
+        // Work the teacher excused is no longer owed, so it cannot break a day.
+        if (item.submissions?.excused === true) continue;
+        const key = crStreakDayKey(plannerItemDate(item) || "");
+        if (!key) continue;
+        const day = byDay.get(key) || { total: 0, done: 0, late: 0 };
+        day.total++;
+        if (crStreakItemDone(item)) {
+            day.done++;
+            // Canvas' own late flag: it was submitted, but after the due date.
+            if (item.submissions?.late === true) day.late++;
+        }
+        byDay.set(key, day);
+    }
+
+    if (!state.startedOn) state.startedOn = todayKey;
+
+    // Settle every past day since the streak started, not only the days that happen to
+    // have items: a day with nothing due has to be recorded as passing, otherwise the
+    // walk-back below would stop at the first empty weekend. A settled "missed" is not
+    // re-judged from a fresh snapshot, so finishing something late never rewrites history -
+    // that is the point of a streak. The only repair below is work Canvas itself says was
+    // handed in on time.
+    //
+    // Skipped entirely when we have neither items nor history (a failed planner fetch on a
+    // fresh install would otherwise pass every day and invent a streak).
+    const trustData = (items || []).length > 0 || Object.keys(state.days).length > 0;
+    if (trustData) {
+        const cursor = new Date(now.getTime());
+        cursor.setHours(12, 0, 0, 0);
+        const started = new Date(state.startedOn + "T12:00:00");
+        if (!Number.isNaN(started.getTime())) cursor.setTime(Math.max(cursor.getTime(), started.getTime()));
+        for (;;) {
+            cursor.setDate(cursor.getDate() - 1);
+            const key = crStreakDayKey(cursor);
+            if (!key || key >= todayKey || key < state.startedOn) break;
+            if (state.days[key]) continue;
+            // Never judge a day from a snapshot taken before that day had ended: the cache
+            // can be hours old, and the incomplete picture marked work that had in fact
+            // been submitted just before midnight as missed - permanently, because
+            // "missed" is sticky. Older days ended before the snapshot, so keep walking.
+            if (dataFetchedAt && crStreakDayEnd(cursor) > dataFetchedAt) continue;
+            const counts = byDay.get(key) || { total: 0, done: 0 };
+            state.days[key] = counts.total === 0 || counts.done === counts.total ? "done" : "missed";
+        }
+
+        // A day recorded as missed can simply be wrong: it was settled from a stale snapshot
+        // before the work that completed it had been fetched. Repair it only when everything
+        // due that day is now in and Canvas does not call any of it late - work handed in
+        // after the deadline keeps the day broken, which is the point of a streak.
+        Object.keys(state.days).forEach(key => {
+            if (state.days[key] !== "missed") return;
+            const counts = byDay.get(key);
+            if (!counts || counts.total === 0 || counts.done !== counts.total || counts.late > 0) return;
+            state.days[key] = "done";
+        });
+    }
+
+    // Today is authoritative, and recorded as soon as it is satisfied so a closed tab
+    // cannot lose it.
+    const today = byDay.get(todayKey) || { total: 0, done: 0 };
+    const todayStatus = today.total === 0 ? "none" : (today.done === today.total ? "done" : "pending");
+    if (todayStatus === "done" || todayStatus === "none") state.days[todayKey] = "done";
+
+    // Retention: drop ancient keys so the object cannot grow without bound.
+    const cutoff = crStreakDayKey(new Date(now.getTime() - CR_STREAK_KEEP_DAYS * 86400000));
+    Object.keys(state.days).forEach(key => {
+        if (key < cutoff) delete state.days[key];
+    });
+
+    return { todayKey, today: { total: today.total, done: today.done, status: todayStatus } };
+}
+
+// Consecutive days ending today. A day with nothing due counts like a finished day - that
+// is what "passes" means here, so an empty weekend neither breaks nor stalls the run.
+// Today only extends the run once it is satisfied; an unfinished today shows as "at risk"
+// rather than breaking the streak before midnight.
+function crStreakLength(state, todayInfo, now = new Date()) {
+    let streak = 0;
+    // Walk from the same instant that produced todayInfo: reading the ambient clock here
+    // would let a render that straddles midnight mix two days.
+    const cursor = new Date(now.getTime());
+    cursor.setHours(12, 0, 0, 0);
+    cursor.setDate(cursor.getDate() - 1);
+    for (let i = 0; i < CR_STREAK_KEEP_DAYS; i++) {
+        const status = state.days[crStreakDayKey(cursor)];
+        if (status !== "done") break;
+        streak++;
+        cursor.setDate(cursor.getDate() - 1);
+    }
+    if (todayInfo.status === "done" || todayInfo.status === "none") streak++;
+    return streak;
+}
+
+// Layered flame, recoloured per tier through --cr-streak-color (see .cr-streak-flame in
+// content.css): the outer edge is the tier colour darkened, the body is the tier colour,
+// the core is the tier colour warmed toward white.
+const CR_STREAK_FLAME_SVG = '<svg viewBox="-33 0 255 255" preserveAspectRatio="xMidYMid meet" aria-hidden="true">' +
+    '<g class="cr-flame">' +
+        '<path class="cr-flame-outer" fill-rule="evenodd" d="M187.899,164.809 C185.803,214.868 144.574,254.812 94.000,254.812 C42.085,254.812 -0.000,211.312 -0.000,160.812 C-0.000,154.062 -0.121,140.572 10.000,117.812 C16.057,104.191 19.856,95.634 22.000,87.812 C23.178,83.513 25.469,76.683 32.000,87.812 C35.851,94.374 36.000,103.812 36.000,103.812 C36.000,103.812 50.328,92.817 60.000,71.812 C74.179,41.019 62.866,22.612 59.000,9.812 C57.662,5.384 56.822,-2.574 66.000,0.812 C75.352,4.263 100.076,21.570 113.000,39.812 C131.445,65.847 138.000,90.812 138.000,90.812 C138.000,90.812 143.906,83.482 146.000,75.812 C148.365,67.151 148.400,58.573 155.999,67.813 C163.226,76.600 173.959,93.113 180.000,108.812 C190.969,137.321 187.899,164.809 187.899,164.809 Z"/>' +
+        '<path class="cr-flame-body" fill-rule="evenodd" d="M94.000,254.812 C58.101,254.812 29.000,225.711 29.000,189.812 C29.000,168.151 37.729,155.000 55.896,137.166 C67.528,125.747 78.415,111.722 83.042,102.172 C83.953,100.292 86.026,90.495 94.019,101.966 C98.212,107.982 104.785,118.681 109.000,127.812 C116.266,143.555 118.000,158.812 118.000,158.812 C118.000,158.812 125.121,154.616 130.000,143.812 C131.573,140.330 134.753,127.148 143.643,140.328 C150.166,150.000 159.127,167.390 159.000,189.812 C159.000,225.711 129.898,254.812 94.000,254.812 Z"/>' +
+        '<path class="cr-flame-core" fill-rule="evenodd" d="M95.000,183.812 C104.250,183.812 104.250,200.941 116.000,223.812 C123.824,239.041 112.121,254.812 95.000,254.812 C77.879,254.812 69.000,240.933 69.000,223.812 C69.000,206.692 85.750,183.812 95.000,183.812 Z"/>' +
+    '</g>' +
+'</svg>';
+
+// True when this render crossed into a new tier. A fresh state records the tier silently,
+// so installing the feature never fires confetti, and re-renders inside one tier are inert.
+function crStreakTierUp(state, tier) {
+    if (!tier) return false;
+    if (!Number.isFinite(state.lastTier)) {
+        state.lastTier = tier.min;
+        return false;
+    }
+    if (tier.min <= state.lastTier) return false;
+    state.lastTier = tier.min;
+    return true;
+}
+
+// Milestone effect. The todo list pairs an effect with the item's exit animation; the streak
+// card stays put, so only the particle burst is borrowed. Respects the user's celebration
+// types/amount settings, and falls back to confetti for the rocket (that one rides the exit).
+function crStreakCelebrate(card) {
+    if (document.hidden || !card || !card.isConnected) return;
+    const types = enabledCelebrationTypes();
+    if (!types.length) return;
+    const type = types[Math.floor(Math.random() * types.length)];
+    ensureCelebrationStyles();
+    const fire = {
+        confetti: () => createConfettiBurst(card, { count: 90 }),
+        fireworks: () => createFireworksBurst(card),
+        sparkles: () => createSparkleBurst(card),
+        hearts: () => createRisingHearts(card),
+        rocket: () => createConfettiBurst(card, { count: 90 }),
+    }[type];
+    if (!fire) return;
+    // Same lead-in the todo list uses, so the burst is not instant on paint.
+    setTimeout(() => {
+        if (!card.isConnected) return;
+        try { fire(); } catch (e) { logError(e); }
+    }, CELEBRATION_LEAD_IN);
+}
+
+function crStreakCard(location) {
+    if (!location) return document.getElementById("canvasrefined-streak");
+    let card = location.querySelector(":scope > #canvasrefined-streak");
+    if (!card) {
+        card = document.createElement("div");
+        card.id = "canvasrefined-streak";
+        card.className = "canvasrefined-streak";
+        // Fixed literal markup, no interpolation and no page/user data in it.
+        card.innerHTML =
+            '<div class="cr-streak-top">' +
+                '<span class="cr-streak-flame">' + CR_STREAK_FLAME_SVG + '</span>' +
+                '<span class="cr-streak-count"></span>' +
+                '<span class="cr-streak-unit"></span>' +
+                '<span class="cr-streak-tier"></span>' +
+            '</div>' +
+            '<div class="cr-streak-bar" role="progressbar" aria-valuemin="0"><i></i></div>';
+        location.insertBefore(card, location.firstChild);
+    }
+    return card;
+}
+
+function crStreakPaint(card, info) {
+    const { streak, today, atRisk } = info;
+    const tier = crStreakTier(streak);
+    card.dataset.tier = tier.label.toLowerCase().replace(/\s+/g, "-");
+    card.style.setProperty("--cr-streak-color", tier.color);
+    card.querySelector(".cr-streak-count").textContent = String(streak);
+    card.querySelector(".cr-streak-unit").textContent = streak === 1
+        ? getMsg("streak_day", "day streak")
+        : getMsg("streak_days", "day streak");
+    card.querySelector(".cr-streak-tier").textContent = getMsg("streak_tier_" + tier.label.toLowerCase().replace(/\s+/g, "_"), tier.label);
+
+    const bar = card.querySelector(".cr-streak-bar");
+    const pct = today.total === 0 ? 100 : Math.round((today.done / today.total) * 100);
+    bar.setAttribute("aria-valuemax", String(Math.max(1, today.total)));
+    bar.setAttribute("aria-valuenow", String(today.done));
+    bar.querySelector("i").style.width = pct + "%";
+
+    // At risk (today still unfinished after the cut-off) hollows the flame and puts a red
+    // badge on it; the tooltip carries the sentence the card used to print.
+    card.dataset.risk = atRisk ? "true" : "false";
+    const ruleHint = getMsg("streak_tooltip", "Every day you finish everything due counts. A day with nothing due passes.");
+    card.title = atRisk
+        ? getMsg("streak_risk", "Finish everything by midnight or the streak ends") + " - " + ruleHint
+        : ruleHint;
+
+}
+
+function crStreakRender(location) {
+    const host = location || document.getElementById("canvasrefined-todo-list");
+    if (!host) return;
+    const enabled = options.better_todo === true && options.todo_streaks !== false;
+    const existing = document.getElementById("canvasrefined-streak");
+    if (!enabled) {
+        if (existing) existing.remove();
+        return;
+    }
+    if (typeof assignments?.then !== "function") return;
+    const card = crStreakCard(host);
+    if (!card) return;
+
+    Promise.all([assignments, crStreakLoad(), readPlannerCache()]).then(([items, state, cache]) => {
+        if (!card.isConnected) return;
+        const now = new Date();
+        // Planner snapshots carry their fetch time; without one, judge days as before.
+        const info = crStreakApplyItems(state, items, now, cache?.refreshedAt || 0);
+        const streak = crStreakLength(state, info.today, now);
+        if (streak > state.best) state.best = streak;
+        if (crStreakTierUp(state, crStreakTier(streak))) crStreakCelebrate(card);
+        let totalDone = 0;
+        Object.values(state.days).forEach(status => { if (status === "done") totalDone++; });
+        state.totalDone = totalDone;
+        crStreakSave();
+
+        // Risk only matters while today is still unfinished and the afternoon is gone.
+        const atRisk = info.today.status === "pending" && now.getHours() >= CR_STREAK_RISK_HOUR;
+        crStreakPaint(card, { streak, today: info.today, best: state.best, totalDone, atRisk });
+    }).catch(e => logError(e));
+}
+
+// Re-render on the next frame; the todo list asks for this on every item check.
+function crStreakSchedule() {
+    if (crStreakRenderQueued) return;
+    crStreakRenderQueued = true;
+    requestAnimationFrame(() => {
+        crStreakRenderQueued = false;
+        crStreakRender();
+    });
+}
+
+// The report tab's "Restore streak" edits storage.sync directly. Drop the cached state so
+// the card re-renders instead of replaying the pre-repair copy. Our own saves echo back
+// through here too, so anything that matches what we hold (or last wrote) is ignored -
+// without that guard the re-render would write again and loop.
+const CR_STREAK_CHUNK_PREFIX = "c1:" + CR_STREAK_STORAGE_KEY + ":";
+chrome.storage.onChanged.addListener(async (changes, area) => {
+    if (area !== "sync") return;
+    // A history big enough to be chunked only produces c1:* changes, so the logical key
+    // never appears: re-read the reassembled value in that case.
+    const chunked = Object.keys(changes).some(key => key.indexOf(CR_STREAK_CHUNK_PREFIX) === 0);
+    if (!changes[CR_STREAK_STORAGE_KEY] && !chunked) return;
+    let incoming = changes[CR_STREAK_STORAGE_KEY] ? changes[CR_STREAK_STORAGE_KEY].newValue : undefined;
+    if (incoming === undefined) {
+        try {
+            incoming = (await Sync.read(CR_STREAK_STORAGE_KEY))[CR_STREAK_STORAGE_KEY];
+        } catch (e) {
+            incoming = undefined;
+        }
+    }
+    if (!incoming) return;
+    const serialized = JSON.stringify(incoming);
+    if (serialized === crStreakLastWritten) return;
+    if (crStreakState && serialized === JSON.stringify(crStreakState)) return;
+    crStreakState = null;
+    crStreakLoadPromise = null;
+    crStreakSchedule();
+});
+
+// A day ends (and 4pm arrives) without any DOM event, so re-evaluate on a slow timer and
+// when the tab comes back into view.
+function crStreakStartTicker() {
+    if (crStreakTickTimer) return;
+    crStreakTickTimer = setInterval(() => {
+        if (document.hidden) return;
+        if (!document.getElementById("canvasrefined-todo-list")) return;
+        crStreakRender();
+    }, 60 * 1000);
+    document.addEventListener("visibilitychange", () => {
+        if (!document.hidden) crStreakSchedule();
+    });
+}
+
 async function createTodoSections(location) {
 	if (!location || !assignments || typeof assignments.then !== "function") return;
 	// Render-generation guard: capture the counter at call time and bail if a newer render started.
 	const renderGen = ++todoRenderGen;
+	// Warm the subtask cache without awaiting: everything below must stay synchronous so the
+	// caller's `.recent_feedback` block still lands after the header (it is appended right
+	// after this function returns). The render itself waits for the read further down.
+	todoSubtasksLoad();
+	// The streak card lives above the list header and is re-rendered on every rebuild.
+	crStreakRender(location);
+	crStreakStartTicker();
 	if (!location.querySelector("#better-todo-header")) {
 		let header = makeElement("div", location, { id: "better-todo-header" });
 		header.style = "display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--bcbackground-1);padding-bottom:-2px;";
@@ -4390,6 +5587,20 @@ async function createTodoSections(location) {
                 style: "background-color:#ff0000;width:15px;height:15px;border-radius:50%;font-size:12px;position:absolute;top:-7px;left:16px;display:flex;justify-content:center;align-items:center;", // TODO: theme compatibility
                 innerHTML: `<span style="color:white;">${isAnnoucementBadge}</span>`
             })
+		}
+
+		// Checklists come from storage.local. In practice they are already cached (see the
+		// preload in the init path); if the very first read has not landed yet, render once it
+		// does instead of drawing rows without their progress chips.
+		if (betterTodoFilter !== "announcements" && !todoSubtasksLoaded) {
+			todoSubtasksLoad().then(() => {
+				if (renderGen !== todoRenderGen) return;
+				const loc = document.querySelector("#canvasrefined-todo-list");
+				if (!loc) return;
+				clearTodoList();
+				createTodoSections(loc);
+			}).catch(err => console.warn("Canvas Refined - todo re-render after subtask load failed", err));
+			return;
 		}
 
 		domContainers = {};
@@ -4634,7 +5845,11 @@ function todoFilterCourseName(courseId) {
 const TODO_ALT_ICON_COLOR = "#ffffff";
 let todoAltStyleEl = null;
 function applyTodoAlternateColors() {
-    const altOn = options.todo_alternate_colors === true && options.dark_mode !== true;
+    // Quiz safe mode: the todo sidebar cannot render here, so don't inject the stylesheet -
+    // but if a previous render left one behind, correct it instead of leaving it undefined.
+    const quizSafe = quizSafeModeActive();
+    if (quizSafe && !todoAltStyleEl) return;
+    const altOn = options.todo_alternate_colors === true && options.dark_mode !== true && !quizSafe;
     const color = altOn ? TODO_ALT_ICON_COLOR : "var(--bctext-0)";
     if (!todoAltStyleEl) {
         todoAltStyleEl = document.createElement("style");
@@ -4872,9 +6087,298 @@ async function loadTodoScores(items) {
     });
 }
 
+/*
+Subtasks
+
+Each todo row can carry its own checklist. Subtasks are local-only (Canvas has no
+sub-item API) and live in chrome.storage.local keyed by todoPinKey(item) -
+"type_id" - because a list per item easily blows past sync's 8KB per-item quota.
+
+options.todo_subtasks (on by default) gates the whole feature: with it off no chip,
+panel or listener is added, so a row looks exactly like it did before the feature
+existed. Turning it off never deletes anything; the data is still there when it comes
+back on.
+
+Open/closed state: a row that already has subtasks opens by default, so a checklist is
+visible without a click. Only an explicit open/close click is recorded (session-only,
+like the due-date section collapses); it survives re-renders, including the full
+rebuild that completing an item triggers.
+
+Entries are deliberately never pruned. An item leaving the timeframe (or being deleted
+in Canvas) is not proof the checklist is unwanted, and even a few hundred short strings
+are negligible against storage.local's quota.
+*/
+const TODO_SUBTASKS_STORAGE_KEY = "todo_subtasks_v1";
+// { "assignment_123": [{ id, text, done }] }
+let todoSubtasks = {};
+let todoSubtasksLoaded = false;
+let todoSubtasksLoadPromise = null;
+// Explicit per-item open/close clicks. Anything absent follows the data: open when the
+// item has subtasks, closed when it has none.
+const todoSubtasksOpenState = new Map();
+const TODO_SUBTASK_MAX_LENGTH = 300;
+
+function todoSubtasksEnabled() {
+    return options.todo_subtasks !== false;
+}
+
+function todoSubtaskKey(item) {
+    return todoPinKey(item);
+}
+
+// Effective open state: an explicit click wins, otherwise a checklist opens itself.
+function todoSubtasksRowOpen(item) {
+    const key = todoSubtaskKey(item);
+    if (todoSubtasksOpenState.has(key)) return todoSubtasksOpenState.get(key) === true;
+    return getTodoSubtasks(item).length > 0;
+}
+
+function todoSubtasksLoad() {
+    if (todoSubtasksLoaded) return Promise.resolve(todoSubtasks);
+    if (todoSubtasksLoadPromise) return todoSubtasksLoadPromise;
+    todoSubtasksLoadPromise = new Promise(resolve => {
+        let settled = false;
+        const finish = (data) => {
+            if (settled) return;
+            settled = true;
+            todoSubtasks = (data && typeof data === "object" && !Array.isArray(data)) ? data : {};
+            todoSubtasksLoaded = true;
+            resolve(todoSubtasks);
+        };
+        // Never hold up the list if storage is slow (chunked values need several reads).
+        const timer = setTimeout(() => finish(todoSubtasks), 1500);
+        try {
+            // storage.sync: subtask checklists are user work, so they follow the account.
+            Sync.read(TODO_SUBTASKS_STORAGE_KEY).then(res => {
+                clearTimeout(timer);
+                finish(res && res[TODO_SUBTASKS_STORAGE_KEY]);
+            }, () => {
+                clearTimeout(timer);
+                finish(todoSubtasks);
+            });
+        } catch (e) {
+            // Storage unavailable: run with an empty map rather than blocking the list.
+            clearTimeout(timer);
+            finish(todoSubtasks);
+        }
+    });
+    return todoSubtasksLoadPromise;
+}
+
+function todoSubtasksSave() {
+    try {
+        const payload = {};
+        payload[TODO_SUBTASKS_STORAGE_KEY] = todoSubtasks;
+        // CRSync chunk-loads the value into storage.sync and swallows quota failures.
+        Sync.write(payload);
+    } catch (e) {
+        logError(e);
+    }
+}
+
+function getTodoSubtasks(item) {
+    const list = todoSubtasks[todoSubtaskKey(item)];
+    return Array.isArray(list) ? list : [];
+}
+
+function setTodoSubtasksForItem(item, list) {
+    const key = todoSubtaskKey(item);
+    if (list && list.length) todoSubtasks[key] = list;
+    else delete todoSubtasks[key];
+    todoSubtasksSave();
+}
+
+function newTodoSubtaskId() {
+    return "s" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+}
+
+// Returns true when the text was worth storing.
+function addTodoSubtask(item, text) {
+    const clean = String(text == null ? "" : text).trim();
+    if (!clean) return false;
+    const list = getTodoSubtasks(item).slice();
+    list.push({ id: newTodoSubtaskId(), text: clean.slice(0, TODO_SUBTASK_MAX_LENGTH), done: false });
+    setTodoSubtasksForItem(item, list);
+    return true;
+}
+
+function toggleTodoSubtask(item, id, done) {
+    const list = getTodoSubtasks(item).map(sub => (
+        sub && sub.id === id ? { id: sub.id, text: sub.text, done: done } : sub
+    ));
+    setTodoSubtasksForItem(item, list);
+}
+
+function deleteTodoSubtask(item, id) {
+    const list = getTodoSubtasks(item).filter(sub => !sub || sub.id !== id);
+    setTodoSubtasksForItem(item, list);
+}
+
+function todoSubtaskProgress(item) {
+    const list = getTodoSubtasks(item);
+    let done = 0;
+    list.forEach(sub => { if (sub && sub.done === true) done++; });
+    return { total: list.length, done: done };
+}
+
+// Plus glyph for the add-subtask button (SVG instead of a bare "+" so it centres exactly).
+const TODO_SUBTASK_ADD_SVG = '<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><path d="M13 3C13 2.44772 12.5523 2 12 2C11.4477 2 11 2.44772 11 3V11H3C2.44772 11 2 11.4477 2 12C2 12.5523 2.44772 13 3 13H11V21C11 21.5523 11.4477 22 12 22C12.5523 22 13 21.5523 13 21V13H21C21.5523 13 22 12.5523 22 12C22 11.4477 21.5523 11 21 11H13V3Z" fill="currentColor"/></svg>';
+
+const TODO_SUBTASK_CHEVRON_SVG = '<svg viewBox="0 0 24 24" width="9" height="9" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="transition:transform .2s ease;"><path d="M9 6l6 6l-6 6"/></svg>';
+
+// "▸ 2/3" chip ahead of the due date. No subtasks yet: a small "+" that opens the row.
+function paintTodoSubtaskToggle(button, item) {
+    if (!button) return;
+    const progress = todoSubtaskProgress(item);
+    const open = todoSubtasksRowOpen(item);
+    const count = progress.total
+        ? '<span class="better-todo-subtask-count">' + progress.done + "/" + progress.total + "</span>"
+        : '<span class="better-todo-subtask-plus">+</span>';
+    button.innerHTML = TODO_SUBTASK_CHEVRON_SVG + count;
+    button.title = progress.total
+        ? getMsg("todo_subtasks_toggle", "Subtasks")
+        : getMsg("todo_subtasks_add", "Add subtasks");
+    button.setAttribute("aria-expanded", open ? "true" : "false");
+    button.classList.toggle("better-todo-subtask-complete", progress.total > 0 && progress.done === progress.total);
+    const chevron = button.querySelector("svg");
+    if (chevron) chevron.style.transform = open ? "rotate(90deg)" : "rotate(0deg)";
+}
+
+function createTodoSubtaskToggle(item, assignment) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "better-todo-subtask-toggle";
+    paintTodoSubtaskToggle(button, item);
+    button.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        toggleTodoSubtasksPanel(item, assignment);
+    });
+    return button;
+}
+
+// Repaints the chip and keeps the panel's visibility authoritative: the chip's
+// aria-expanded must never disagree with what is on screen.
+function refreshTodoSubtaskToggle(assignment, item) {
+    if (!assignment) return;
+    paintTodoSubtaskToggle(assignment.querySelector(".better-todo-subtask-toggle"), item);
+    const panel = assignment.querySelector(".better-todo-subtasks");
+    if (panel) panel.style.display = todoSubtasksRowOpen(item) ? "flex" : "none";
+}
+
+// Rebuilds the checklist from storage. Cheap: a handful of nodes per item.
+function renderTodoSubtasksPanel(panel, item) {
+    if (!panel) return;
+    panel.innerHTML = "";
+    const list = getTodoSubtasks(item);
+
+    list.forEach(sub => {
+        if (!sub) return;
+        const row = makeElement("div", panel, { className: "better-todo-subtask" });
+        const box = makeElement("input", row, { type: "checkbox", className: "better-todo-subtask-box" });
+        box.checked = sub.done === true;
+        box.setAttribute("aria-label", sub.text);
+        const label = makeElement("span", row, { className: "better-todo-subtask-text", textContent: sub.text });
+        const paintDone = (done) => {
+            label.style.textDecoration = done ? "line-through" : "none";
+            label.style.opacity = done ? ".55" : "1";
+        };
+        paintDone(box.checked);
+        box.addEventListener("change", () => {
+            toggleTodoSubtask(item, sub.id, box.checked);
+            paintDone(box.checked);
+            refreshTodoSubtaskToggle(panel.parentElement, item);
+        });
+        label.addEventListener("click", () => {
+            box.checked = !box.checked;
+            box.dispatchEvent(new Event("change"));
+        });
+        const remove = makeElement("button", row, {
+            type: "button",
+            className: "better-todo-subtask-delete",
+            innerHTML: '&#10005;',
+            title: getMsg("todo_subtasks_delete", "Delete subtask"),
+        });
+        remove.addEventListener("click", (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            deleteTodoSubtask(item, sub.id);
+            // Deleting the last row would flip the auto-open default shut mid-edit, taking the
+            // add box with it; pin this row open instead so the user can keep going.
+            if (!getTodoSubtasks(item).length) todoSubtasksOpenState.set(todoSubtaskKey(item), true);
+            renderTodoSubtasksPanel(panel, item);
+            refreshTodoSubtaskToggle(panel.parentElement, item);
+        });
+    });
+
+    // Add row. Deliberately not a <form>: Canvas nests the sidebar inside its own forms
+    // in places, and a submit here must never reach the page. Enter is handled directly.
+    const addRow = makeElement("div", panel, { className: "better-todo-subtask-add" });
+    const input = makeElement("input", addRow, { type: "text", className: "better-todo-subtask-input" });
+    input.placeholder = getMsg("todo_subtasks_placeholder", "Add a subtask");
+    input.maxLength = TODO_SUBTASK_MAX_LENGTH;
+    input.setAttribute("aria-label", getMsg("todo_subtasks_placeholder", "Add a subtask"));
+    const submit = makeElement("button", addRow, { type: "button", className: "better-todo-subtask-addbtn", innerHTML: TODO_SUBTASK_ADD_SVG });
+    submit.setAttribute("aria-label", getMsg("todo_subtasks_add", "Add subtasks"));
+    const commit = () => {
+        if (!addTodoSubtask(item, input.value)) return;
+        renderTodoSubtasksPanel(panel, item);
+        refreshTodoSubtaskToggle(panel.parentElement, item);
+        // Keep the caret in the box so several subtasks can be typed in a row.
+        const nextInput = panel.querySelector(".better-todo-subtask-input");
+        if (nextInput) nextInput.focus();
+    };
+    submit.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        commit();
+    });
+    input.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+            e.preventDefault();
+            e.stopPropagation();
+            commit();
+        } else if (e.key === "Escape") {
+            e.stopPropagation();
+            input.blur();
+        }
+    });
+}
+
+function buildTodoSubtasksPanel(item, assignment) {
+    const panel = makeElement("div", assignment, { className: "better-todo-subtasks" });
+    renderTodoSubtasksPanel(panel, item);
+    panel.style.display = todoSubtasksRowOpen(item) ? "flex" : "none";
+    return panel;
+}
+
+function toggleTodoSubtasksPanel(item, assignment) {
+    const key = todoSubtaskKey(item);
+    const panel = assignment.querySelector(".better-todo-subtasks");
+    const wasOpen = todoSubtasksRowOpen(item);
+    // Record the click so this row stops following the data (open when it has subtasks).
+    todoSubtasksOpenState.set(key, !wasOpen);
+    if (panel) {
+        if (wasOpen) {
+            panel.style.display = "none";
+        } else {
+            renderTodoSubtasksPanel(panel, item);
+            panel.style.display = "flex";
+            // Empty list: jump straight into the input so adding is one click.
+            if (!getTodoSubtasks(item).length) {
+                const input = panel.querySelector(".better-todo-subtask-input");
+                if (input) input.focus();
+            }
+        }
+    }
+    refreshTodoSubtaskToggle(assignment, item);
+}
+
 function populateAssignments(iscompleted = false) {
 	const today = new Date();
 	today.setHours(0,0,0,0);
+	// Read once per render: the setting only changes through a full re-render.
+	const subtasksVisible = todoSubtasksEnabled();
     let assignments = (iscompleted ? completed : assignmentsDue).slice();
     if (iscompleted) {
         assignments.sort((a, b) => {
@@ -4883,11 +6387,11 @@ function populateAssignments(iscompleted = false) {
             if (aIsGraded !== bIsGraded) {
                 return aIsGraded - bIsGraded;
             }
-            return new Date(b.plannable_date) - new Date(a.plannable_date);
+            return plannerItemTime(b) - plannerItemTime(a);
         });
     } else {
         // Sort ascending so the visible-item budget below counts from due today onward.
-        assignments.sort((a, b) => new Date(a.plannable_date) - new Date(b.plannable_date));
+        assignments.sort((a, b) => plannerItemTime(a) - plannerItemTime(b));
     }
 
 	let assignmentCount = 0;
@@ -4902,7 +6406,7 @@ function populateAssignments(iscompleted = false) {
 				// stays visible instead of falling into "Later".
 				dueGroup = "0";
 			} else {
-				let dueDate = new Date(item.plannable_date);
+				let dueDate = plannerItemDate(item) || new Date(8640000000000000);
 				dueDate.setHours(0,0,0,0);
 				const diffDays = Math.round((dueDate - today) / (1000 * 60 * 60 * 24));
 				if (diffDays < 0) {dueGroup = -1;}
@@ -4964,7 +6468,7 @@ function populateAssignments(iscompleted = false) {
         const isCustomTask = item.plannable_type == "planner_note" || item.planner_override?.custom === true;
         // Submitted to Canvas: the Completed tab shows it whatever the checkmark says.
         const wasSubmitted = item.submissions?.submitted === true;
-        const taskHref = isCustomTask ? customTaskHref(item) : (item.anonFake === true ? "#" : domain + item.html_url);
+        const taskHref = isCustomTask ? customTaskHref(item) : (item.anonFake === true ? "#" : canvasUrl(item.html_url));
         const editButtonSvg = isCustomTask
             ? `<svg class="better-todo-assignment-edit" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" style="width:15px;height:15px;position:absolute;top:18px;right:5px;opacity:0.3;transition:all .3s ease;cursor:pointer;" onmouseover="this.style.opacity='1'" onmouseout="this.style.opacity='0.3'" title="${getMsg("edit_custom_task", "Edit this custom task")}"><path d="M12 20h9M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5z" stroke="var(--bctext-0)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></path></svg>`
             : "";
@@ -4974,7 +6478,10 @@ function populateAssignments(iscompleted = false) {
         const scoreBadge = options.todo_show_scores === true ? todoScoreBadgeHtml(item) : "";
         // Grading rows read "3 to grade" (plus the real due date when there is one)
         // instead of pretending to be a student deadline.
-        const dueLabel = grading ? gradingTodoSubtitle(item) : convertToDueDate(item.plannable_date);
+        // A discussion that only has an "available until" date shows that date; an item with
+        // no date at all shows nothing rather than a misleading "today".
+        const itemDate = plannerItemDate(item);
+        const dueLabel = grading ? gradingTodoSubtitle(item) : (itemDate ? convertToDueDate(itemDate.toISOString()) : "");
         const taskIcon = removeIcons ? "" : isCustomTask
             ? `<svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" style="width:100%;height:100%;display:block;">
                 <path d="M19.8201 14H15.6001C15.04 14 14.76 14 14.5461 14.109C14.3579 14.2049 14.2049 14.3578 14.1091 14.546C14.0001 14.7599 14.0001 15.0399 14.0001 15.6V19.82M20 12.7269V7.2C20 6.0799 20 5.51984 19.782 5.09202C19.5903 4.71569 19.2843 4.40973 18.908 4.21799C18.4802 4 17.9201 4 16.8 4H7.2C6.0799 4 5.51984 4 5.09202 4.21799C4.71569 4.40973 4.40973 4.71569 4.21799 5.09202C4 5.51984 4 6.0799 4 7.2V16.8C4 17.9201 4 18.4802 4.21799 18.908C4.40973 19.2843 4.71569 19.5903 5.09202 19.782C5.51984 20 6.0799 20 7.2 20H12.9496C13.4578 20 13.7118 20 13.9498 19.9407C14.1608 19.8882 14.3618 19.8016 14.5449 19.6844C14.7515 19.5522 14.926 19.3675 15.2751 18.9983L19.1254 14.9252C19.4486 14.5833 19.6101 14.4124 19.7255 14.2156C19.8278 14.041 19.903 13.8519 19.9486 13.6548C20 13.4325 20 13.1973 20 12.7269Z" stroke="var(--cr-todo-icon)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></path>
@@ -4997,8 +6504,11 @@ function populateAssignments(iscompleted = false) {
 			<div style="width:calc(100% - 40px);height:80%;display:flex;flex-direction:column;gap:5px;padding-left:2px;box-sizing:border-box;overflow:hidden;position:relative;">
 				<div style="display:flex;flex-direction:column;gap:3px;">
 					<span style="color:${classNameColor};font-size:12px;margin-top:-2px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;box-sizing:border-box;padding-right:22px;">${anonCourseNameForItem(item)}</span>
-					<a href="${taskHref}" style="color:inherit;text-decoration:none;font-weight:bold;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-sizing:border-box;padding-right:28px;margin-top:-5px;">${anonTitleForItem(item)}</a>
-					<span style="color:var(--bctext-0);font-size:12px;margin-top:-5px;">${dueLabel}${scoreBadge}</span>
+					<a href="${taskHref}"${crLinkTargetAttr()} style="color:inherit;text-decoration:none;font-weight:bold;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-sizing:border-box;padding-right:28px;margin-top:-5px;">${anonTitleForItem(item)}</a>
+					<div style="display:flex;align-items:center;gap:6px;min-width:0;margin-top:-5px;">
+						${subtasksVisible ? '<span class="better-todo-subtask-slot" style="display:inline-flex;flex:0 0 auto;"></span>' : ""}
+						<span style="color:var(--bctext-0);font-size:12px;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${dueLabel}${scoreBadge}</span>
+					</div>
 				</div>
 				${editButtonSvg}
 				<svg class="better-todo-assignment-checkmark" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" style="width:15px;height:15px;position:absolute;top:0px;right:5px;opacity:0.3;transition:all .3s ease;cursor:pointer;" onmouseover="this.style.opacity='1'" onmouseout="this.style.opacity='0.3'"${(iscompleted && wasSubmitted) ? ` title="${getMsg("submitted_return_title", "Submitted to Canvas - clicking sends it back to Tasks (locally)")}"` : ""}>
@@ -5031,7 +6541,18 @@ function populateAssignments(iscompleted = false) {
 				openTaskForEdit(item);
 			});
 		}
-		attachTodoHoverPreview(assignment, item);
+		// Anchor the hover preview to the card row, not the whole wrapper: the wrapper now also
+		// holds the subtask checklist, and a preview must not pop up over a checklist being edited.
+		attachTodoHoverPreview(assignment.firstElementChild || assignment, item);
+
+		// Subtasks (options.todo_subtasks, on by default): chip ahead of the due date plus a
+		// checklist panel below the row. Off means nothing is added at all.
+		if (subtasksVisible && assignment) {
+			const slot = assignment.querySelector(".better-todo-subtask-slot");
+			const subtaskToggle = createTodoSubtaskToggle(item, assignment);
+			if (slot) slot.appendChild(subtaskToggle);
+			buildTodoSubtasksPanel(item, assignment);
+		}
 	});
 
 	if (options.todo_show_scores === true) loadTodoScores(iscompleted ? completed : assignmentsDue);
@@ -5111,7 +6632,7 @@ function populateAnnouncements() {
 			<div style="width:calc(100% - 40px);height:80%;display:flex;flex-direction:column;gap:5px;padding-left:2px;box-sizing:border-box;overflow:hidden;position:relative;">
 				<div style="display:flex;flex-direction:column;gap:3px;">
 					<span style="color:${classNameColor};font-size:12px;margin-top:-2px;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;box-sizing:border-box;padding-right:22px;">${anonCourseNameForItem(item)}</span>
-					<a href="${domain + item.html_url}" style="color:inherit;text-decoration:none;font-weight:bold;text-overflow:ellipsis;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:-5px;">${anonTitleForItem(item)}</a>
+					<a href="${canvasUrl(item.html_url)}"${crLinkTargetAttr()} style="color:inherit;text-decoration:none;font-weight:bold;text-overflow:ellipsis;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:-5px;">${anonTitleForItem(item)}</a>
 					<span style="color:var(--bctext-0);font-size:12px;margin-top:-5px;">${convertToDueDate(item.plannable_date)}</span>
 				</div>
 				<svg class="better-todo-announcement-checkmark" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" style="width:15px;height:15px;position:absolute;top:0px;right:5px;opacity:0.3;transition:all .3s ease;cursor:pointer;" onmouseover="this.style.opacity='1'" onmouseout="this.style.opacity='0.3'" title="${getMsg("mark_as_seen", "Mark as seen")}">
@@ -5795,6 +7316,8 @@ function markAs(item, element, makeComplete, opts = {}) {
     // Canvas sometimes 400s even though the change lands: update the UI now, persist later.
     item.planner_override = item.planner_override || {};
     item.planner_override.marked_complete = completeState;
+    // Streak card tracks today's progress live (cheap, frame-debounced).
+    crStreakSchedule();
 
     // Cancel timers left by a previous markAs on this element (fast double-click).
     element.__crCelebrationCancelled = true;
@@ -6047,7 +7570,7 @@ function applySidebarScaleStyles(sidebarList) {
 function setupMobileNavStyle() {
     let style = document.getElementById("canvasrefined-mobile-nav") || document.createElement("style");
     style.id = "canvasrefined-mobile-nav";
-    if (!options.better_sidebar) {
+    if (!options.better_sidebar || quizSafeModeActive()) {
         style.remove();
         return;
     }
@@ -6158,6 +7681,9 @@ function applyBetterSidebarContentPanel() {
 }
 
 async function setupBetterSidebar(mode = getSidebarLayoutMode()) {
+    // Quiz safe mode: keep Canvas' sidebar. ensureBetterSidebar checks this too; the guard
+    // lives here as well so a future direct call cannot bypass safe mode.
+    if (quizSafeModeActive()) return;
     if (!options.better_sidebar) return;
     if (document.querySelector('#better-sidebar-container')) return;
     let wrapper = document.querySelector("#wrapper");
@@ -6185,6 +7711,16 @@ async function setupBetterSidebar(mode = getSidebarLayoutMode()) {
             notRightSide.style.setProperty("width", "100%");
             notRightSide.style.setProperty("max-width", "100%");
             notRightSide.style.setProperty("min-width", "0");
+        }
+        // Every layout mode runs inside the flex row set up above, and a flex item refuses to
+        // shrink below its min-content width. Course pages get that permission in the branch
+        // below; dash-mode pages (groups, accounts, anything outside /courses) did not, so the
+        // discussion/announcement editor - the one dash-mode page with a hard min-content width
+        // - pushed the whole document past the viewport and the page grew a horizontal
+        // scrollbar. min-width is only a floor, so this changes nothing that did not overflow.
+        if (layoutMode !== "course") {
+            notRightSide?.style.setProperty("min-width", "0");
+            document.getElementById("right-side-wrapper")?.style.setProperty("min-width", "0");
         }
         if (layoutMode === "course" && leftSide) {
             const rightSideWrapper = document.getElementById("right-side-wrapper");
@@ -6297,6 +7833,20 @@ function getNavBadgeCount(item) {
     return Number.isFinite(count) && count > 0 ? count : 0;
 }
 
+// Canvas Mail Refined tracks read state locally (the Conversations API regularly
+// keeps reporting opened conversations as unread) and publishes the corrected
+// unread count on <html>. The sidebar dot prefers it so it matches the mail UI.
+function getMailUnreadOverride() {
+    try {
+        const raw = document.documentElement.dataset.crMailUnread;
+        if (raw === undefined || raw === null || raw === "") return null;
+        const count = parseInt(raw, 10);
+        return Number.isFinite(count) && count >= 0 ? count : null;
+    } catch (_) {
+        return null;
+    }
+}
+
 function addSidebarButtonBadge(button, count) {
     if (!button) return;
     button.querySelector(".better-sidebar-badge")?.remove();
@@ -6310,12 +7860,16 @@ function addSidebarButtonBadge(button, count) {
 
 // Re-read nav badges: Canvas loads unread counts after render, so build-time dots go stale.
 function syncSidebarBadges() {
+    const mailUnread = getMailUnreadOverride();
     document.querySelectorAll(".better-sidebar-btn").forEach(button => {
         const navId = button.dataset.navItemId;
         if (!navId) return;
         const navItem = document.getElementById(navId);
         if (!navItem) return;
-        addSidebarButtonBadge(button, getNavBadgeCount(navItem));
+        const count = navId === "global_nav_conversations_link" && mailUnread !== null
+            ? mailUnread
+            : getNavBadgeCount(navItem);
+        addSidebarButtonBadge(button, count);
     });
 }
 
@@ -6326,6 +7880,12 @@ function scheduleSidebarBadgeSync() {
         syncSidebarBadges();
     }, 100);
 }
+
+// canvas-mail.js announces its locally corrected unread count (reading a
+// conversation, marking one unread, a refresh landing); keep the dot in step.
+try {
+    document.addEventListener("cr-mail-unread-count", scheduleSidebarBadgeSync);
+} catch (_) { /* no document yet */ }
 
 // Keep the sidebar dots in sync with the nav badges.
 function watchSidebarBadges() {
@@ -6523,10 +8083,10 @@ async function loadBetterTodo() {
                 // Fake courses join the real items, re-sorted chronologically.
                 if (options.hide_personal_details === true && options.anon_fake_todo === true) {
                     items = items.concat(buildFakeTodoItems())
-                        .sort((a, b) => new Date(a.plannable_date) - new Date(b.plannable_date));
+                        .sort((a, b) => plannerItemTime(a) - plannerItemTime(b));
                 }
                 items.forEach((item, index) => {
-                    let date = new Date(item.plannable_date);
+                    let date = plannerItemDate(item) || new Date();
                     let itemState = options.assignment_states[item.plannable_id];
 
                     let svg;
@@ -6550,7 +8110,9 @@ async function loadBetterTodo() {
                     let listItemContainer = document.createElement("div");
                     listItemContainer.classList.add("canvasrefined-todo-container");
                     listItemContainer.innerHTML = '<div class="canvasrefined-hover-preview"><p class="canvasrefined-preview-title"></p><p class="canvasrefined-preview-text"></p></div><div class="canvasrefined-todo-actions"></div><div class="canvasrefined-todo-icon"></div><a class="canvasrefined-todo-item"><div class="canvasrefined-todo-item-header"></div></a><button class="canvasrefined-todo-actions-btn"><i class="icon-more canvasrefined-dots-icon" aria-hidden="true"></i></button>';
-                    listItemContainer.querySelector(".canvasrefined-todo-item").href = item.html_url;
+                    const todoItemLink = listItemContainer.querySelector(".canvasrefined-todo-item");
+                    todoItemLink.href = item.html_url;
+                    Object.entries(crLinkAttrs()).forEach(([key, value]) => todoItemLink.setAttribute(key, value));
                     listItemContainer.dataset.id = item.plannable_id;
                     listItemContainer.querySelector('.canvasrefined-todo-icon').innerHTML += svg;
 
@@ -6655,7 +8217,9 @@ async function loadBetterTodo() {
 
                     let removeBtn = makeElement("div", actions, { "className": "canvasrefined-todo-action", "textContent": chrome.i18n.getMessage("todo_remove") || "Remove" });
                     removeBtn.innerHTML += x_svg;
-                    const dueAt = new Date(item.plannable_date).getTime();
+                    // Undated items (discussion with only an "available until" date) get a
+                    // far-future expiry so a manual cross-off is not cleared immediately.
+                    const dueAt = Number.isFinite(plannerItemTime(item)) ? plannerItemTime(item) : Date.now() + 3650 * 86400000;
 
                     let crossOffBtn = makeElement("div", actions, { "className": "canvasrefined-todo-action", "textContent": chrome.i18n.getMessage("todo_cross_off") || "Cross off" });
                     crossOffBtn.innerHTML += check_svg;
@@ -6745,7 +8309,11 @@ async function getPaletteCards() {
     let cards = [];
     let apiColors = {};
     document.querySelectorAll(".ic-DashboardCard__header").forEach(card => {
-        cards.push({ "href": card.querySelector(".ic-DashboardCard__link").href, "el": card });
+        // Headers render before their course link exists; a link-less header is a
+        // half-drawn card and reading .href off it used to throw.
+        const link = card.querySelector(".ic-DashboardCard__link");
+        if (!link || !link.href) return;
+        cards.push({ "href": link.href, "el": card });
     });
     if (cards.length > 0) return { cards, apiColors };
     try {
@@ -6772,9 +8340,38 @@ async function getPaletteCards() {
     return { cards, apiColors };
 }
 
-async function changeColorPreset(colors) {
+/*
+Keeps the cached per-course colours (custom_cards_3) in step with a palette we just
+applied. Theme snapshots read these instead of guessing from the page, so an apply that is
+still PUTting its colours can no longer be captured half-done - which is what made a
+revert put some of the theme's colours back.
+*/
+function crRememberAppliedCardColors(updates) {
+    const ids = Object.keys(updates || {});
+    if (!ids.length) return;
+    try {
+        chrome.storage.sync.get("custom_cards_3", stored => {
+            const cards = stored["custom_cards_3"] || {};
+            ids.forEach(id => {
+                cards[id] = { ...(cards[id] || { "url": domain }), "color": updates[id] };
+            });
+            chrome.storage.sync.set({ "custom_cards_3": cards });
+        });
+    } catch (e) { /* storage unavailable: the next palette re-reads it anyway */ }
+}
 
-    if (colors.length === 0) return;
+/*
+Applies a palette to the dashboard cards.
+
+`colors` is either the theme/export shape - an array spread over the cards in display
+order - or an exact per-course map { courseId: "#rrggbb" }. The map is what a theme revert
+sends: spreading an array by position puts the wrong colour on a course as soon as a card
+is hidden, added or reordered since the snapshot was taken.
+*/
+async function changeColorPreset(colors) {
+    const isMap = !!colors && typeof colors === "object" && !Array.isArray(colors);
+    const palette = isMap ? null : colors;
+    if (!isMap && (!Array.isArray(palette) || palette.length === 0)) return;
 
     clearInterval(changeColorInterval);
     const csrfToken = CSRFtoken();
@@ -6786,23 +8383,29 @@ async function changeColorPreset(colors) {
     // (display order - see getPaletteCards; no re-sorting here so palette
     // colors apply from the first course on screen to the last)
     const { cards: sortedCards, apiColors } = await getPaletteCards();
+    // What this call is about to set, per course, so the cache can follow the palette.
+    const applied = {};
 
     try {
         sortedCards.forEach((card, i) => {
             let course_id = card.href.split("courses/")[1];
+            let hex = isMap
+                ? (colors[course_id] || colors[String(course_id)] || null)
+                : palette[i % palette.length];
+            // A map only touches the courses it knows about; the rest keep their colour.
+            if (!hex) return;
             let previousColor = card.el
                 ? rgbToHex(card.el.querySelector(".ic-DashboardCard__header_hero").style.backgroundColor)
                 : (apiColors["course_" + course_id] || "#ffffff");
             previous.push(previousColor);
-
-            let cnum = i % colors.length;
+            applied[course_id] = hex;
 
             // paint card view or planner list avatars so it shows without a reload
             let applyColor = () => {
                 if (card.el) {
-                    card.el.querySelector(".ic-DashboardCard__header_hero").style.backgroundColor = colors[cnum];
-                    card.el.querySelector(".ic-DashboardCard__header-title span").style.color = colors[cnum];
-                    card.el.querySelector(".ic-DashboardCard__header-button-bg").style.backgroundColor = colors[cnum];
+                    card.el.querySelector(".ic-DashboardCard__header_hero").style.backgroundColor = hex;
+                    card.el.querySelector(".ic-DashboardCard__header-title span").style.color = hex;
+                    card.el.querySelector(".ic-DashboardCard__header-button-bg").style.backgroundColor = hex;
                     // after the 250ms queue lands the color, not before
                     changeGradientCards();
                 } else {
@@ -6814,7 +8417,7 @@ async function changeColorPreset(colors) {
                             (heroLink && (heroLink.getAttribute("href") || "").startsWith(coursePrefix));
                         if (inCourse) {
                             const avatar = item.querySelector(".PlannerItem-styles__avatar, .PlannerItem-styles__icon");
-                            if (avatar) avatar.style.color = colors[cnum];
+                            if (avatar) avatar.style.color = hex;
                         }
                     });
                 }
@@ -6829,7 +8432,7 @@ async function changeColorPreset(colors) {
                             'accept': 'application/json',
                             'X-CSRF-Token': csrfToken,
                         },
-                        body: JSON.stringify({ "hexcode": colors[cnum] })
+                        body: JSON.stringify({ "hexcode": hex })
                     }).then(() => applyColor());
             }
 
@@ -6843,6 +8446,7 @@ async function changeColorPreset(colors) {
     }
 
     changeGradientCards();
+    crRememberAppliedCardColors(applied);
 
     changeColorInterval = setInterval(() => {
         if (colorChanges.length > 0) {
@@ -6894,23 +8498,11 @@ const BC_DARK_DEFAULTS = {
     "sidebar-text": "#f5f5f5"
 };
 
-function generateWidgetDarkCSS() {
-    const preset = options.dark_preset || BC_DARK_DEFAULTS;
-    let css = "/* CanvasRefined widgets always use dark mode colors */\n";
-    css += ".canvasrefined-widget-card,\n";
-    css += ".canvasrefined-dashboard-notes,\n";
-    css += ".canvasrefined-gpa-card,\n";
-    css += ".canvasrefined-gpa,\n";
-    css += "#canvasrefined-gpa-modal,\n";
-    css += ".cr-gpa-modal,\n";
-    css += ".canvasrefined-widget-slot {\n";
-    Object.keys(preset).forEach((key) => {
-        css += "    --bc" + key + ": " + preset[key] + ";\n";
-    });
-    css += "}\n";
-    return css;
-}
-
+// CanvasRefined widgets (cards, notes, GPA, quick links, heatmap, timers) get their
+// --bc* palette from :root instead of a palette of their own: that is what makes them
+// follow a dark mode toggle (and the theme preset, and prefers-color-scheme under
+// device_dark) the same way the rest of the page does. They used to be pinned to the dark
+// preset at all times, which is why the toggle left them on the old palette.
 function generateDarkModeCSS() {
     let css = ":root{\n";
     Object.keys(BC_LIGHT_DEFAULTS).forEach((key) => {
@@ -6918,17 +8510,16 @@ function generateDarkModeCSS() {
     });
     css += "}\n\n";
 
-    css += generateWidgetDarkCSS() + "\n";
-
     const darkOn = options.dark_mode === true || options.device_dark === true;
     if (!darkOn) return css;
 
     let darkBlock = ":root{\n";
-    if (options.dark_preset) {
-        Object.keys(options.dark_preset).forEach((key) => {
-            darkBlock += "    --bc" + key + ": " + options.dark_preset[key] + ";\n";
-        });
-    }
+    // A missing preset still has to go dark: fall back to the built-in palette rather than
+    // leaving --bc* on Canvas' light defaults while DARKMODE_CSS paints everything else.
+    const preset = options.dark_preset || BC_DARK_DEFAULTS;
+    Object.keys(preset).forEach((key) => {
+        darkBlock += "    --bc" + key + ": " + preset[key] + ";\n";
+    });
     darkBlock += "}\n\n";
     darkBlock += DARKMODE_CSS;
 
@@ -7025,7 +8616,7 @@ function toggleDarkMode() {
     style.textContent = css;
     style.className = darkOn ? "canvasrefined-darkmode-enabled" : "";
     darkStyleInserted = true;
-    if (darkOn) {
+    if (darkOn && !quizSafeModeActive()) {
         setupSubmissionTrayWatcher();
     } else {
         teardownSubmissionTrayFixes();
@@ -7043,6 +8634,8 @@ function runDarkModeFixer(override = false) {
 }
 
 function autoDarkModeCheck() {
+    // Quiz safe mode: do not repaint the page on a schedule in the middle of an exam.
+    if (quizSafeModeActive()) return;
     let date = new Date();
     let currentHour = date.getHours();
     let currentMinute = date.getMinutes();
@@ -7083,7 +8676,9 @@ let iframeObserver;
 function runiframeChecker() {
     if (current_page === "/" || current_page === "") return;
 
-    if (options.dark_mode !== true) {
+    // Quiz safe mode: nothing of ours goes inside a quiz page's iframes (question content,
+    // New Quizzes, proctoring and so on) - the same reason dark mode's fixer is skipped.
+    if (options.dark_mode !== true || quizSafeModeActive()) {
         if (iframeObserver) iframeObserver.disconnect();
         document.querySelectorAll('iframe').forEach((frame) => {
             if (frame.contentDocument && frame.contentDocument.documentElement && frame.contentDocument.documentElement.querySelector('#darkcss')) {
@@ -7240,12 +8835,6 @@ function fakeGradeText(key) {
     const percent = fakeGradePercent(key);
     const letter = percentToLetterGrade(percent);
     return (letter ? `${letter} ` : "") + `${percent}%`;
-}
-
-function fakeCumulativeGpa() {
-    const letter = percentToLetterGrade(fakeGradePercent("cumulative"));
-    const bounds = options.gpa_calc_bounds;
-    return bounds && bounds[letter] ? bounds[letter].gpa : 3.5;
 }
 
 // "2026/2027 - School - Year" -> fake school name, term and type kept
@@ -7472,7 +9061,8 @@ function anonymizePersonalDetails(root = document) {
 
 // hide course images via a style element so unchecking restores instantly
 function applyCourseImageHiding() {
-    const on = options.hide_course_images === true;
+    // Quiz safe mode: course images are part of Canvas' own page, leave them be.
+    const on = options.hide_course_images === true && !quizSafeModeActive();
     let style = document.getElementById("canvasrefined-hide-course-images");
     if (on && !style) {
         style = document.createElement("style");
@@ -7492,6 +9082,17 @@ let personalDetailsObserver = null;
 let anonPassScheduled = false;
 
 function setupPersonalDetailsHiding() {
+    // Quiz safe mode: Canvas' own names, images and feedback text stay untouched. A quiz
+    // page already reloads when the toggle changes, so this also covers the way back.
+    if (quizSafeModeActive()) {
+        if (personalDetailsObserver) {
+            personalDetailsObserver.disconnect();
+            personalDetailsObserver = null;
+        }
+        restoreAnonymized();
+        applyCourseImageHiding();
+        return;
+    }
     applyCourseImageHiding();
     if (options.hide_personal_details === true) {
         if (!personalDetailsObserver) {
@@ -7521,59 +9122,85 @@ Dashboard grades
 
 // percent -> letter via the user's GPA cutoffs: picks the highest cutoff met so an
 // imported theme can't reorder keys, and Number()-coerces string cutoffs
-function percentToLetterGrade(percent) {
-    const bounds = options.gpa_calc_bounds;
-    if (!bounds || typeof percent !== "number") return null;
-    let best = null;
-    let bestCutoff = -Infinity;
-    for (const letter of Object.keys(bounds)) {
-        const cutoff = Number(bounds[letter]?.cutoff);
-        if (Number.isFinite(cutoff) && percent >= cutoff && cutoff > bestCutoff) {
-            best = letter;
-            bestCutoff = cutoff;
-        }
-    }
-    return best;
+function percentToLetterGrade(percent, scale) {
+    if (typeof percent !== "number") return null;
+    return crGpa.gradeFor(percent, scale || globalGpaScale()).label;
+}
+
+/*
+Canvas returns one entry per enrollment on a course (student, observer, pending section…), and the
+one carrying the grade is not always first: reading enrollments[0] is how a graded class ended up
+showing "--" while a scoreless enrollment sat in front of it. Prefer the enrollment that has a
+score, and only fall back to the first one when none does.
+*/
+function crEnrollmentScore(enrollment) {
+    if (!enrollment || typeof enrollment !== "object") return null;
+    const pick = (value) => (typeof value === "number" && Number.isFinite(value) ? value : null);
+    const primary = pick(enrollment.has_grading_periods === true
+        ? enrollment.current_period_computed_current_score
+        : enrollment.computed_current_score);
+    if (primary !== null) return primary;
+    // The other figure: a period course can report only the course total, and vice versa.
+    return pick(enrollment.has_grading_periods === true
+        ? enrollment.computed_current_score
+        : enrollment.current_period_computed_current_score);
+}
+
+function crBestEnrollment(enrollments) {
+    const list = Array.isArray(enrollments) ? enrollments.filter(Boolean) : [];
+    if (!list.length) return null;
+    return list.find((enrollment) => crEnrollmentScore(enrollment) !== null) || list[0];
 }
 
 function insertGrades() {
-    if (options.dashboard_grades === true) {
-        grades.then(data => {
-            try {
-                let cards = document.querySelectorAll('.ic-DashboardCard');
-                if (cards.length === 0 || cards[0].querySelectorAll(".ic-DashboardCard__link").length === 0) return;
-                for (let i = 0; i < cards.length; i++) {
-                    let course_id = parseInt(cards[i].querySelector(".ic-DashboardCard__link").href.split("courses/")[1]);
-                    data.forEach(grade => {
-                        if (course_id === grade.id) {
-                            let gradepercent = grade.enrollments[0].has_grading_periods === true ? grade.enrollments[0].current_period_computed_current_score : grade.enrollments[0].computed_current_score;
-                            let percent = (gradepercent || "--") + "%";
-                            if (options.card_letter === true) {
-                                const letter = percentToLetterGrade(gradepercent);
-                                if (letter) percent = `${letter} ${percent}`;
-                            }
-                            let gradeContainer = cards[i].querySelector(".canvasrefined-card-grade") || makeElement("a", cards[i].querySelector(".ic-DashboardCard__header"), { "className": "canvasrefined-card-grade" });
-                            gradeContainer.textContent = options.hide_personal_details === true ? fakeGradeText("id:" + course_id) : percent;
-                            if (options.grade_hover === true) {
-                                gradeContainer.classList.add("canvasrefined-hover-only");
-                            } else {
-                                gradeContainer.classList.remove("canvasrefined-hover-only");
-                            }
-                            gradeContainer.setAttribute("href", `${domain}/courses/${course_id}/grades`);
-                            gradeContainer.style.display = "block";
-                        }
-                    });
-
-                }
-            } catch (e) {
-                logError(e);
-            }
-        }).catch(e => logError(e));
-    } else {
+    if (options.dashboard_grades !== true) {
         document.querySelectorAll('.canvasrefined-card-grade').forEach(grade => {
             grade.style.display = "none";
         });
+        return;
     }
+    // getGrades() answers from the cache while it is fresh and refetches when a navigation
+    // marked it stale, so this is also the refresh path rather than a page-load snapshot.
+    const request = getGrades();
+    if (!request) return;
+    request.then(data => {
+        try {
+            let cards = document.querySelectorAll('.ic-DashboardCard');
+            if (cards.length === 0) return;
+            for (let i = 0; i < cards.length; i++) {
+                // Skeleton cards have no link yet; the dashboard watcher runs again later.
+                const link = cards[i].querySelector(".ic-DashboardCard__link");
+                if (!link || !link.href) continue;
+                const course_id = parseInt(link.href.split("courses/")[1]);
+                const grade = data.find(item => item.id === course_id);
+                const enrollment = crBestEnrollment(grade && grade.enrollments);
+                if (!enrollment) continue;
+                // A grading-period course reports the current period's score, which can be
+                // null before the period has graded work even when the course total exists.
+                const score = crEnrollmentScore(enrollment);
+                // 0 is a real score: only null/undefined means "nothing graded yet".
+                const hasScore = typeof score === "number" && Number.isFinite(score);
+                let percent = (hasScore ? score : "--") + "%";
+                if (options.card_letter === true && hasScore) {
+                    // Card badges follow the course's own scale when it has one.
+                    const letter = percentToLetterGrade(score, gpaScaleFor(String(course_id)));
+                    if (letter) percent = `${letter} ${percent}`;
+                }
+                let gradeContainer = cards[i].querySelector(".canvasrefined-card-grade") || makeElement("a", cards[i].querySelector(".ic-DashboardCard__header"), { "className": "canvasrefined-card-grade", ...crLinkAttrs() });
+                if (!gradeContainer) continue;
+                gradeContainer.textContent = options.hide_personal_details === true ? fakeGradeText("id:" + course_id) : percent;
+                if (options.grade_hover === true) {
+                    gradeContainer.classList.add("canvasrefined-hover-only");
+                } else {
+                    gradeContainer.classList.remove("canvasrefined-hover-only");
+                }
+                gradeContainer.setAttribute("href", `${domain}/courses/${course_id}/grades`);
+                gradeContainer.style.display = "block";
+            }
+        } catch (e) {
+            logError(e);
+        }
+    }).catch(e => logError(e));
 }
 
 /*
@@ -7584,8 +9211,8 @@ Card assignments
 function createCardAssignment(assignment) {
     let assignmentContainer = document.createElement("div");
     assignmentContainer.className = "canvasrefined-assignment-container";
-    let assignmentName = makeElement("a", assignmentContainer, { "className": "canvasrefined-assignment-link", "textContent": anonTitleForItem(assignment), "href": assignment.html_url });
-    let assignmentDueAt = makeElement("span", assignmentContainer, { "className": "canvasrefined-assignment-dueat", "textContent": formatCardDue(new Date(assignment.plannable_date)) });
+    let assignmentName = makeElement("a", assignmentContainer, { "className": "canvasrefined-assignment-link", "textContent": anonTitleForItem(assignment), "href": assignment.html_url, ...crLinkAttrs() });
+    let assignmentDueAt = makeElement("span", assignmentContainer, { "className": "canvasrefined-assignment-dueat", "textContent": formatCardDue(plannerItemDate(assignment) || new Date()) });
     if (assignment.overdue === true) assignmentDueAt.classList.add("canvasrefined-assignment-overdue");
     if (assignment?.submissions?.submitted === true) {
         assignmentContainer.classList.add("canvasrefined-completed");
@@ -7653,7 +9280,8 @@ function preloadAssignmentEls() {
                 data.forEach(item => {
                     // Grading rows never render as a course card's "due" list.
                     if (isGradingItem(item)) return;
-                    let due = new Date(item.plannable_date);
+                    let due = plannerItemDate(item);
+                    if (!due) return;   // undated: nothing to show on a card
                     item.overdue = now >= due;
                     let o = {
                         "submitted": item.submissions && item.submissions.submitted === true,
@@ -7699,10 +9327,13 @@ function loadCardAssignments() {
             if (cards.length === 0) return;
             const now = new Date();
 
+            // Canvas draws a card's header before it fills in the course link, so a card
+            // without a link is a mid-render artifact, not a course: reading .href off it
+            // used to throw and abort every remaining card in this pass.
             cards.forEach(card => {
                 let count = 0;
-                let link = card.querySelector(".ic-DashboardCard__link");
-                if (!link) return;
+                const link = card.querySelector(".ic-DashboardCard__link");
+                if (!link || !link.href) return;
                 let course_id = link.href.split("courses/")[1];
                 let cardContainer = card.querySelector('.canvasrefined-card-container');
                 if (!cardContainer) return;
@@ -7819,6 +9450,45 @@ function restoreCardImage(card) {
 // Paints (or clears) a card's custom image. Every step is guarded: one unexpected
 // markup change used to abort the whole card loop, which also stopped names/codes
 // from being applied.
+/*
+Local files as card images / backgrounds ("Choose file" in the popup). A page cannot read
+file:// paths, so the popup reads the file, keeps GIFs byte-for-byte (re-encoding would kill
+the animation) and stores the result as a data URL in storage.local - sync's 8KB item quota
+could never hold one. These two globals mirror that storage for the render paths below.
+*/
+function crLoadLocalImages() {
+    try {
+        chrome.storage.local.get(["cr_local_images", "cr_local_background"], stored => {
+            crLocalCardImages = (stored && stored["cr_local_images"]) || {};
+            crLocalBackground = (stored && stored["cr_local_background"]) || "";
+            applyCardLocalImages();
+            applyCustomBackground();
+        });
+    } catch (e) { /* storage unavailable: URL images still work */ }
+}
+
+// Re-run just the image pass: cheaper than a full customizeCards() and it also covers cards
+// whose only customization is a local picture.
+chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== "local") return;
+    if (!changes["cr_local_images"] && !changes["cr_local_background"]) return;
+    crLoadLocalImages();
+});
+
+function applyCardLocalImages() {
+    if (!document.querySelector(".ic-DashboardCard")) return;
+    document.querySelectorAll(".ic-DashboardCard").forEach(card => {
+        const id = getCardId(card);
+        const local = crLocalCardImages[id] || "";
+        const cardOptions = (options["custom_cards"] || {})[id] || null;
+        if (!local) {
+            if (cardOptions) applyCardImage(card, cardOptions.img);
+            return;
+        }
+        applyCardImage(card, local);
+    });
+}
+
 function applyCardImage(card, img) {
     const header = card.querySelector(".ic-DashboardCard__header");
     const hero = card.querySelector(".ic-DashboardCard__header_hero");
@@ -7858,7 +9528,8 @@ function customizeCards(c = null) {
             if (!cardOptions) return;
             card.style.display = cardOptions.hidden === true ? "none" : "inline-block";
 
-            applyCardImage(card, cardOptions.img);
+            // A file picked in the popup wins over the URL field for the same card.
+            applyCardImage(card, crLocalCardImages[id] || cardOptions.img);
 
             // Canvas draws the name inside a <span> and the code as plain text, and older
             // hosts omit the span entirely: a missing node used to throw and abort every
@@ -7931,80 +9602,61 @@ function getCustomLinkImage(path) {
 GPA calculator
 */
 
+/*
+How many extra points a course type adds to its grade points in the weighted GPA, which is
+the only school-specific number in the maths: some districts add a full point for AP/IB and
+a half for Honors, some add half for both, IB programmes sometimes add two. Stored as
+gpa_calc_ap_bonus / gpa_calc_honors_bonus and edited from the calculator's advanced
+"Weighted GPA" section; anything missing or unreadable falls back to the US default.
+*/
+const GPA_BONUS_DEFAULTS = { ap: 1, honors: 0.5 };
+const GPA_BONUS_KEYS = { ap: "gpa_calc_ap_bonus", honors: "gpa_calc_honors_bonus" };
+// Five is already generous (IB's +2 is the largest real-world value); it only exists to stop
+// a mistyped "10" from turning one course into a 14-point GPA.
+const GPA_BONUS_MAX = 5;
+
+function gpaBonus(weight) {
+    const fallback = GPA_BONUS_DEFAULTS[weight];
+    if (fallback === undefined) return 0;
+    const raw = options[GPA_BONUS_KEYS[weight]];
+    const n = typeof raw === "number" ? raw : parseFloat(String(raw == null ? "" : raw).trim());
+    if (!Number.isFinite(n) || n < 0) return fallback;
+    return Math.min(n, GPA_BONUS_MAX);
+}
+
 function calculateGPA2() {
-    if (!document.querySelector("#canvasrefined-cumulative-gpa")) return;
-    let qualityPoints = 0, numCredits = 0, weightedQualityPoints = 0, cumulativePoints = 0, cumulativeCredits = 0;
+    const unweightedEl = document.querySelector("#canvasrefined-gpa-unweighted");
+    const weightedEl = document.querySelector("#canvasrefined-gpa-weighted");
+    if (!unweightedEl) return;
+    let qualityPoints = 0, numCredits = 0, weightedQualityPoints = 0;
     document.querySelectorAll('.canvasrefined-gpa-course').forEach(course => {
         course.dataset.gradeLetter = "--";
         const weight = course.querySelector('.canvasrefined-course-weight').value;
         const credits = parseFloat(course.querySelector('.canvasrefined-course-credit').value);
         const grade = parseFloat(course.querySelector('.canvasrefined-course-percent').value);
         if (weight === "dnc" || !credits || !grade) return;
-        let letter = "--";
-        let gpa;
-        if (grade >= options.gpa_calc_bounds["A+"].cutoff) {
-            gpa = options.gpa_calc_bounds["A+"].gpa;
-            letter = "A+";
-        } else if (grade >= options.gpa_calc_bounds["A"].cutoff) {
-            gpa = options.gpa_calc_bounds["A"].gpa;
-            letter = "A";
-        } else if (grade >= options.gpa_calc_bounds["A-"].cutoff) {
-            gpa = options.gpa_calc_bounds["A-"].gpa;
-            letter = "A-";
-        } else if (grade >= options.gpa_calc_bounds["B+"].cutoff) {
-            gpa = options.gpa_calc_bounds["B+"].gpa;
-            letter = "B+";
-        } else if (grade >= options.gpa_calc_bounds["B"].cutoff) {
-            gpa = options.gpa_calc_bounds["B"].gpa;
-            letter = "B";
-        } else if (grade >= options.gpa_calc_bounds["B-"].cutoff) {
-            gpa = options.gpa_calc_bounds["B-"].gpa;
-            letter = "B-"
-        } else if (grade >= options.gpa_calc_bounds["C+"].cutoff) {
-            gpa = options.gpa_calc_bounds["C+"].gpa;
-            letter = "C+";
-        } else if (grade >= options.gpa_calc_bounds["C"].cutoff) {
-            gpa = options.gpa_calc_bounds["C"].gpa;
-            letter = "C";
-        } else if (grade >= options.gpa_calc_bounds["C-"].cutoff) {
-            gpa = options.gpa_calc_bounds["C-"].gpa;
-            letter = "C-";
-        } else if (grade >= options.gpa_calc_bounds["D+"].cutoff) {
-            gpa = options.gpa_calc_bounds["D+"].gpa;
-            letter = "D+";
-        } else if (grade >= options.gpa_calc_bounds["D"].cutoff) {
-            gpa = options.gpa_calc_bounds["D"].gpa;
-            letter = "D";
-        } else if (grade >= options.gpa_calc_bounds["D-"].cutoff) {
-            gpa = options.gpa_calc_bounds["D-"].gpa;
-            letter = "D-";
-        } else {
-            letter = "F";
-            gpa = options.gpa_calc_bounds["F"].gpa;
-        }
-            course.querySelector(".canvasrefined-gpa-letter-grade").textContent = letter;
-            course.dataset.gradeLetter = letter;
 
-            let weightMultiplier = 0;
-            if (weight === "ap") {
-                weightMultiplier = 1;
-            } else if (weight === "honors") {
-                weightMultiplier = .5;
-            }
-            
-            qualityPoints += gpa * credits;
-            weightedQualityPoints += (gpa + weightMultiplier) * credits;
-            numCredits += credits;
+        // Each course resolves through its own scale; a grade marked "ignored" (NR, P, W)
+        // still shows its letter but contributes no points and no credits.
+        const scale = gpaScaleFor(course.dataset.courseId || "");
+        const result = crGpa.gradeFor(grade, scale);
+        const letter = result.label || "--";
+        course.querySelector(".canvasrefined-gpa-letter-grade").textContent = letter;
+        course.dataset.gradeLetter = letter;
+        if (result.points == null) return;
+
+        const gpa = result.points;
+        // Honour points come from the advanced settings, not from a hardcoded 1 / 0.5.
+        const weightMultiplier = gpaBonus(weight);
+
+        qualityPoints += gpa * credits;
+        weightedQualityPoints += (gpa + weightMultiplier) * credits;
+        numCredits += credits;
 
 
     });
-    document.querySelector("#canvasrefined-gpa-unweighted").textContent = Number.isFinite(qualityPoints / numCredits) ? (qualityPoints / numCredits).toFixed(2) : "--";
-    document.querySelector("#canvasrefined-gpa-weighted").textContent = Number.isFinite(weightedQualityPoints / numCredits) ? (weightedQualityPoints / numCredits).toFixed(2) : "--";
-    const cGPA = document.querySelector("#canvasrefined-cumulative-gpa");
-    const g = parseFloat(cGPA.querySelector(".canvasrefined-course-percent").value);
-    const c = parseInt(cGPA.querySelector(".canvasrefined-course-credit").value);
-    const cumulativeTotal = (options.gpa_calc_weighted === true ? weightedQualityPoints : qualityPoints) + (g * c);
-    document.querySelector("#canvasrefined-gpa-cumulative").textContent = Number.isFinite(cumulativeTotal / (numCredits + c)) ? (cumulativeTotal / (numCredits + c)).toFixed(2) : "--";
+    unweightedEl.textContent = Number.isFinite(qualityPoints / numCredits) ? (qualityPoints / numCredits).toFixed(2) : "--";
+    if (weightedEl) weightedEl.textContent = Number.isFinite(weightedQualityPoints / numCredits) ? (weightedQualityPoints / numCredits).toFixed(2) : "--";
     const gpaModal = document.getElementById("canvasrefined-gpa-modal");
     if (gpaModal) gpaModal.querySelectorAll("[data-gpa-mirror]").forEach(tile => {
         const src = document.getElementById("canvasrefined-gpa-" + tile.dataset.gpaMirror);
@@ -8012,14 +9664,251 @@ function calculateGPA2() {
     });
 }
 
+/*
+The GPA scale engine lives in js/gpa-core.js (shared with the popup). Resolve it once here
+with a fallback that only relies on the stored bounds: if the module is ever missing - a
+stale extension reload that has not picked up the new content script yet is the usual reason
+- the calculator keeps working instead of throwing "crGpaCore is not defined" on every page.
+*/
+const crGpa = (function () {
+    const engine = (typeof globalThis !== "undefined" && globalThis.crGpaCore)
+        || (typeof window !== "undefined" && window.crGpaCore);
+    if (engine) return engine;
+
+    console.warn("[Canvas Refined] gpa-core.js is missing - using the built-in fallback. Reload the extension.");
+
+    const num = (value, fallback) => {
+        const n = parseFloat(value);
+        return Number.isFinite(n) ? n : fallback;
+    };
+    const rowsOf = (scale) => Object.keys(scale || {}).map(label => ({
+        label: String(label).trim(),
+        min: num(scale[label] && (scale[label].cutoff != null ? scale[label].cutoff : scale[label].min), 0),
+        points: num(scale[label] && (scale[label].gpa != null ? scale[label].gpa : scale[label].points), 0),
+        ignored: !!(scale[label] && scale[label].ignored === true),
+    })).sort((a, b) => (b.min - a.min) || a.label.localeCompare(b.label));
+
+    // Same table the engine ships, so a missing module still has a sane default scale.
+    const DEFAULT_ROWS = "A+,97,4 A,93,4 A-,90,3.67 B+,87,3.33 B,83,3 B-,80,2.67 C+,77,2.33 C,73,2 C-,70,1.67 D+,67,1.33 D,63,1 D-,60,0.67 F,0,0";
+
+    return {
+        standardBounds: () => {
+            const out = {};
+            DEFAULT_ROWS.split(" ").forEach(spec => {
+                const [label, cutoff, gpa] = spec.split(",");
+                out[label] = { cutoff: parseFloat(cutoff), gpa: parseFloat(gpa) };
+            });
+            return out;
+        },
+        normalizeScale: rowsOf,
+        matchRow(percent, scale) {
+            const p = num(percent, NaN);
+            if (!Number.isFinite(p)) return null;
+            let best = null;
+            rowsOf(scale).forEach(row => { if (p >= row.min && (!best || row.min > best.min)) best = row; });
+            return best;
+        },
+        gradeFor(percent, scale) {
+            const row = this.matchRow(percent, scale);
+            if (!row) return { label: null, points: null, ignored: false };
+            return { label: row.label, points: row.ignored ? null : row.points, ignored: row.ignored };
+        },
+    };
+})();
+
+/*
+GPA scale resolution. `gpa_calc_bounds` stays the global scale (themes export it in that
+shape); a course can carry its own copy in custom_cards[id].gpa_bounds, which is how a
+course with a friendlier curve is modelled. Falls back to the standard scale if storage is
+missing or unreadable.
+*/
+function globalGpaScale() {
+    return options.gpa_calc_bounds && Object.keys(options.gpa_calc_bounds).length
+        ? options.gpa_calc_bounds
+        : crGpa.standardBounds();
+}
+
+function gpaScaleFor(courseId) {
+    const override = options.custom_cards?.[courseId]?.gpa_bounds;
+    if (override && typeof override === "object" && Object.keys(override).length) return override;
+    return globalGpaScale();
+}
+
+/*
+Course-type detection.
+
+Canvas puts the level in the course name ("AP Biology", "IB History HL", "Honors
+Chemistry", "Honours Physics"), and the calculator already knows what to do with the two
+outcomes: "ap" adds its AP/IB bonus to the grade's points, "honors" adds the Honors bonus
+(1 and 0.5 until the advanced settings say otherwise). Detection therefore only
+has to answer "is this AP/IB, Honors, or neither".
+
+Everything is matched with word boundaries: an "AP" inside "Applied" or an "IB" inside
+"Iberian" must not count, while "A.P." and "I.B." must. The Canvas name is searched first,
+then the course code (see the compact prefixes below), because some schools only mark the
+level in the code.
+
+The result is applied once, when GPA calc is first switched on (latched by
+gpa_weights_detected), and any time from the button in the calculator. The automatic pass
+only fills courses still sitting on the default "regular", so a manual choice is never
+overwritten; the button re-runs detection on purpose, so it does reclassify - but it still
+leaves "Do not count" alone, because that is an exclusion, not a level.
+*/
+const GPA_COURSE_TYPE_PATTERNS = [
+    // Pre-AP / Pre-IB are the honours-level feeder courses, not college-level ones, so this
+    // has to be tested before the plain AP/IB pattern below.
+    { weight: "honors", re: /\bPRE[\s-]?A\.?P\.?\b|\bPRE[\s-]?I\.?B\.?\b/i },
+    { weight: "ap", re: /\bA\.?P\.?\b|\bADVANCED\s+PLACEMENT\b|\bI\.?B\.?\b|\bINTERNATIONAL\s+BACCALAUREATE\b/i },
+    { weight: "honors", re: /\bHONOU?RS?\b/i },
+];
+
+/*
+Course codes are hyphenated and compact ("APBIO-1", "APUSH2", "IBHL", "HNRS-101"), so the
+level is often the first token rather than a word of its own. Only a code whose first token
+is exactly AP / IB / an unambiguous compact AP prefix / HON(HNRS) counts - guessing from a
+bare "AP"/"IB" letter pair inside any code would misfire on ordinary course codes.
+*/
+const GPA_CODE_AP_PREFIXES = [
+    "APUSH", "APBIO", "APCHEM", "APPHYS", "APHUG", "APES", "APWH", "APWORLD", "APLANG",
+    "APLIT", "APCALC", "APSTATS", "APSTAT", "APGOV", "APPSYCH", "APEURO", "APART",
+    "APMUSIC", "APCS", "APCSP", "IBSL", "IBHL", "IBDP", "IBHL1", "IBHL2", "IBSL1", "IBSL2",
+];
+const GPA_CODE_HONORS_PREFIXES = ["HON", "HNRS", "HONORS", "HONOURS", "HONS"];
+
+function detectGpaCourseTypeFromCode(code) {
+    const raw = String(code == null ? "" : code).trim().toUpperCase();
+    if (!raw) return null;
+    if (/^PRE[\s-]?(?:AP|IB)/.test(raw)) return "honors";
+    const first = raw.split(/[^A-Z0-9]+/).filter(Boolean)[0] || "";
+    if (!first) return null;
+    if (first === "AP" || first === "IB") return "ap";
+    if (GPA_CODE_AP_PREFIXES.includes(first)) return "ap";
+    if (GPA_CODE_HONORS_PREFIXES.includes(first)) return "honors";
+    // "IBHL2" / "APBIO1": a known prefix with the section number glued on.
+    const trimmed = first.replace(/\d+$/, "");
+    if (trimmed !== first) {
+        if (GPA_CODE_AP_PREFIXES.includes(trimmed)) return "ap";
+        if (GPA_CODE_HONORS_PREFIXES.includes(trimmed)) return "honors";
+    }
+    return null;
+}
+
+// Names first (Canvas spells the level out there), then the course code.
+function detectGpaCourseType(name, code) {
+    const text = typeof name === "string" ? name : "";
+    if (text.trim()) {
+        for (let i = 0; i < GPA_COURSE_TYPE_PATTERNS.length; i++) {
+            if (GPA_COURSE_TYPE_PATTERNS[i].re.test(text)) return GPA_COURSE_TYPE_PATTERNS[i].weight;
+        }
+    }
+    return detectGpaCourseTypeFromCode(code);
+}
+
+// Pure: which custom_cards entries a detection pass would change.
+// opts.overwrite === false only fills courses still on the default "regular".
+function gpaCourseTypeUpdates(courses, cards, opts) {
+    const overwrite = !opts || opts.overwrite !== false;
+    const updates = {};
+    let count = 0;
+    let applicable = 0;
+    let detectedCount = 0;
+    (Array.isArray(courses) ? courses : []).forEach(course => {
+        if (!course || course.id == null) return;
+        const key = String(course.id);
+        const stored = cards ? cards[key] : null;
+        if (!stored) return;                       // not a course the calculator lists
+        if (stored.hidden === true) return;        // hidden from the dashboard
+        applicable++;
+        if (stored.weight === "dnc") return;       // excluded from the GPA on purpose
+        // Canvas' own text first: a renamed card must not change what is detected.
+        const detected = detectGpaCourseType(
+            course.name || stored.origName || stored.fullName,
+            course.course_code || stored.origCode || stored.default
+        );
+        if (!detected) return;
+        detectedCount++;
+        if (!overwrite && stored.weight && stored.weight !== "regular") return;
+        if (stored.weight === detected) return;
+        updates[key] = { ...stored, weight: detected };
+        count++;
+    });
+    return { updates, count, applicable, detected: detectedCount };
+}
+
+// Repaints the per-course type dropdowns after a pass, without rebuilding the rows.
+function refreshGpaCourseTypes() {
+    document.querySelectorAll(".canvasrefined-gpa-course").forEach(row => {
+        const select = row.querySelector(".canvasrefined-course-weight");
+        if (!select) return;
+        // Rows with no grade are parked on "Do not count" when they are built; keep them there.
+        if (row.dataset.gpaHasGrade !== "true") return;
+        const stored = options.custom_cards?.[row.dataset.courseId];
+        if (stored && typeof stored.weight === "string") select.value = stored.weight;
+    });
+}
+
+function emptyGpaTypeResult() {
+    return { updates: {}, count: 0, detected: 0, applicable: 0 };
+}
+
+/*
+Runs a detection pass over the given courses (or the cached grade list). Writes the changed
+weights back and latches gpa_weights_detected so the automatic pass never repeats. Resolves
+to { updates, count, detected, applicable } - count is what changed, detected is how many
+courses matched a type at all.
+*/
+async function applyGpaCourseTypes(courses, opts) {
+    let list = courses;
+    if (!Array.isArray(list)) {
+        try { list = await getGrades(); } catch (e) { list = null; }
+    }
+    if (!Array.isArray(list) || !list.length) return emptyGpaTypeResult();
+    const stored = await new Promise(resolve => {
+        try { chrome.storage.sync.get("custom_cards", s => resolve((s && s.custom_cards) || {})); }
+        catch (e) { resolve({}); }
+    });
+    const result = gpaCourseTypeUpdates(list, stored, opts);
+    if (result.count > 0) {
+        // Re-read and patch only the weight of entries that still exist: a credits/name
+        // edit saved while this pass was running must not be rolled back by our copy.
+        const fresh = await new Promise(resolve => {
+            try { chrome.storage.sync.get("custom_cards", s => resolve((s && s.custom_cards) || {})); }
+            catch (e) { resolve(stored); }
+        });
+        const nextCards = { ...fresh };
+        Object.keys(result.updates).forEach(id => {
+            if (nextCards[id]) nextCards[id] = { ...nextCards[id], weight: result.updates[id].weight };
+        });
+        chrome.storage.sync.set({ custom_cards: nextCards });
+        // Mirror locally so the rows repaint now instead of after the storage round trip.
+        options = { ...options, custom_cards: nextCards };
+        refreshGpaCourseTypes();
+        calculateGPA2();
+    }
+    // Latch only when the pass could actually see the calculator's courses; otherwise the
+    // one automatic chance would be spent before custom_cards exists.
+    if (result.applicable > 0 && options.gpa_weights_detected !== true) {
+        chrome.storage.sync.set({ gpa_weights_detected: true });
+        options = { ...options, gpa_weights_detected: true };
+    }
+    return result;
+}
+
+// The automatic half: exactly once, the first time GPA calc renders with courses in hand.
+let gpaCourseTypeRun = null;
+function maybeApplyGpaCourseTypes(courses) {
+    if (options.gpa_weights_detected === true) return Promise.resolve(0);
+    if (gpaCourseTypeRun) return gpaCourseTypeRun;
+    gpaCourseTypeRun = applyGpaCourseTypes(courses, { overwrite: false })
+        .catch(e => { logError(e); return emptyGpaTypeResult(); })
+        .then(result => { gpaCourseTypeRun = null; return result.count; });
+    return gpaCourseTypeRun;
+}
+
 function changeGPASettings(course_id, update) {
     calculateGPA2();
-    chrome.storage.sync.get(["custom_cards", "cumulative_gpa"], storage => {
-        if (course_id === "cumulative") {
-            chrome.storage.sync.set({ "cumulative_gpa": { ...storage["cumulative_gpa"], ...update } });
-        } else {
-            chrome.storage.sync.set({ "custom_cards": { ...storage["custom_cards"], [course_id]: { ...storage["custom_cards"][course_id], ...update } } });
-        }
+    chrome.storage.sync.get("custom_cards", storage => {
+        chrome.storage.sync.set({ "custom_cards": { ...storage["custom_cards"], [course_id]: { ...storage["custom_cards"][course_id], ...update } } });
     });
 }
 
@@ -8028,31 +9917,35 @@ function createGPACalcCourse(location, course) {
     let customs;
     if (course.access_restricted_by_date === true) {
         return null;
-    } if (course.id === "cumulative") {
-        customs = options["cumulative_gpa"];
-    } else if (options.custom_cards && options.custom_cards[course.id]) {
+    } if (options.custom_cards && options.custom_cards[course.id]) {
         customs = options.custom_cards[course.id];
     } else {
         return;
-        customs = { "name": course.name, "hidden": false, "weight": "regular", "credits": 1, "gr": null };
     }
     if (customs.hidden === true) return;
 
-    let courseContainer = makeElement("div", location, { "className": course.id === "cumulative" ? "canvasrefined-gpa-cumulative" : "canvasrefined-gpa-course", "innerHTML": '<div class="canvasrefined-gpa-letter-grade"></div>' });
-    let courseName = makeElement("p", courseContainer, { "className": "canvasrefined-gpa-name", "textContent": customs.name === "" ? course.course_code : customs.name });
+    let courseContainer = makeElement("div", location, { "className": "canvasrefined-gpa-course", "innerHTML": '<div class="canvasrefined-gpa-letter-grade"></div>' });
+    courseContainer.dataset.courseId = String(course.id);
+    // The card's chosen name wins, then the Canvas name/code, so the GPA list matches the
+    // dashboard cards.
+    let courseName = makeElement("p", courseContainer, { "className": "canvasrefined-gpa-name" });
+    // Separate span so the per-course scale button can sit inline and long names can still
+    // ellipsize (text-overflow does not apply to anonymous text inside a flex container).
+    let courseNameText = makeElement("span", courseName, { "className": "cr-gpa-name-text", "textContent": crCourseDisplayName(course.id, customs.name || course.course_code) });
     let changerContainer = makeElement("div", courseContainer, { "className": "canvasrefined-gpa-percent-container" });
 
     let credits = makeElement("div", courseContainer, { "className": "canvasrefined-course-credits", "innerHTML": '<input class="canvasrefined-course-credit" value="1"></input><span class="canvasrefined-course-percent-sign">cr</span>' });
     let creditsChanger = credits.querySelector(".canvasrefined-course-credit");
     creditsChanger.value = customs.credits;
     let changer = makeElement("input", changerContainer, { "className": "canvasrefined-course-percent" });
-    let percent = makeElement("span", changerContainer, { "className": "canvasrefined-course-percent-sign", "textContent": course.id === "cumulative" ? "/4" : "%" });
-    let courseGrade = course?.enrollments[0].has_grading_periods === true ? course.enrollments[0].current_period_computed_current_score : course.enrollments[0].computed_current_score;
+    let percent = makeElement("span", changerContainer, { "className": "canvasrefined-course-percent-sign", "textContent": "%" });
+    // Same rule as the card badges: the enrollment with the grade wins over one without.
+    let courseGrade = crEnrollmentScore(crBestEnrollment(course?.enrollments));
 
     // Hidden details: same fake grade as the card, and a fake GPA from its letter.
     const anonGpa = options.hide_personal_details === true;
     if (anonGpa) {
-        changer.value = course.id === "cumulative" ? fakeCumulativeGpa() : fakeGradePercent("id:" + course.id);
+        changer.value = fakeGradePercent("id:" + course.id);
     } else if (customs["gr"] !== null) {
         changer.value = customs["gr"];
     } else if (courseGrade) {
@@ -8061,39 +9954,40 @@ function createGPACalcCourse(location, course) {
         changer.value = "--";
     }
 
-    if (anonGpa && course.id !== "cumulative") {
-        courseName.textContent = fakeCourseLabel("id:" + course.id);
+    if (anonGpa) {
+        courseNameText.textContent = fakeCourseLabel("id:" + course.id);
     }
 
-    if (course.id !== "cumulative") {
-        let weightSelections = makeElement("form", courseContainer, { "className": "canvasrefined-course-weights" });
-        weightSelections.innerHTML = '<select name="weight-selection" class="canvasrefined-course-weight"><option value="dnc">' + (chrome.i18n.getMessage("gpa_weight_dnc") || "Do not count") + '</option><option value="regular">' + (chrome.i18n.getMessage("gpa_weight_regular") || "Regular/College") + '</option><option value="honors">' + (chrome.i18n.getMessage("gpa_weight_honors") || "Honors") + '</option><option value="ap">' + (chrome.i18n.getMessage("gpa_weight_ap") || "AP/IB") + '</option></select>';
-        let weightChanger = weightSelections.querySelector(".canvasrefined-course-weight");
-        // Only courses with a real (or saved) grade count; a fake must not revive blanks.
-        weightChanger.value = (courseGrade || customs["gr"] !== null) ? customs.weight : "dnc";   
-        weightChanger.addEventListener('change', () => changeGPASettings(course.id, { "weight": weightSelections.querySelector(".canvasrefined-course-weight").value }));
+    // Recorded so a later type refresh knows this row was parked on "Do not count"
+    // because it has no grade, and must stay there.
+    courseContainer.dataset.gpaHasGrade = (courseGrade || customs["gr"] !== null) ? "true" : "false";
+    let weightSelections = makeElement("form", courseContainer, { "className": "canvasrefined-course-weights" });
+    weightSelections.innerHTML = '<select name="weight-selection" class="canvasrefined-course-weight"><option value="dnc">' + (chrome.i18n.getMessage("gpa_weight_dnc") || "Do not count") + '</option><option value="regular">' + (chrome.i18n.getMessage("gpa_weight_regular") || "Regular/College") + '</option><option value="honors">' + (chrome.i18n.getMessage("gpa_weight_honors") || "Honors") + '</option><option value="ap">' + (chrome.i18n.getMessage("gpa_weight_ap") || "AP/IB") + '</option></select>';
+    let weightChanger = weightSelections.querySelector(".canvasrefined-course-weight");
+    // Only courses with a real (or saved) grade count; a fake must not revive blanks.
+    weightChanger.value = (courseGrade || customs["gr"] !== null) ? customs.weight : "dnc";   
+    weightChanger.addEventListener('change', () => changeGPASettings(course.id, { "weight": weightSelections.querySelector(".canvasrefined-course-weight").value }));
 
-        let useCustomGr = makeElement("input", courseContainer, { "className": "canvasrefined-course-customgr", "type": "checkbox", "checked": customs.gr !== null ? true : false });
-        let useCustomGrLabel = makeElement("span", courseContainer, { "className": "canvasrefined-course-customgr-label", "textContent": chrome.i18n.getMessage("gpa_save_custom") || "Save custom grade" });
-        useCustomGr.addEventListener("input", () => {
-            if (options["custom_cards"][course.id]) {
-                if (options["custom_cards"][course.id]["gr"] !== undefined && options["custom_cards"][course.id]["gr"] !== null) {
-                    changer.value = courseGrade;
-                    changeGPASettings(course.id, { "gr": null });
-                } else {
-                    changeGPASettings(course.id, { "gr": changer.value });
-                }
+    // Just a checkbox now: the column header carries the "Save custom grade" wording.
+    let useCustomGr = makeElement("input", courseContainer, { "className": "canvasrefined-course-customgr", "type": "checkbox", "checked": customs.gr !== null ? true : false });
+    useCustomGr.addEventListener("input", () => {
+        if (options["custom_cards"][course.id]) {
+            if (options["custom_cards"][course.id]["gr"] !== undefined && options["custom_cards"][course.id]["gr"] !== null) {
+                changer.value = courseGrade;
+                changeGPASettings(course.id, { "gr": null });
+            } else {
+                changeGPASettings(course.id, { "gr": changer.value });
             }
-            if (options.hide_personal_details === true) changer.value = fakeGradePercent("id:" + course.id);
-        });
-    }   
+        }
+        if (options.hide_personal_details === true) changer.value = fakeGradePercent("id:" + course.id);
+    });
 
     changer.addEventListener('input', (e) => {
         if (options.hide_personal_details === true) {
             calculateGPA2();
             return;
         }
-        if (course.id === "cumulative" || (options["custom_cards"][course.id]["gr"] !== undefined && options["custom_cards"][course.id]["gr"] !== null)) {
+        if (options["custom_cards"][course.id]["gr"] !== undefined && options["custom_cards"][course.id]["gr"] !== null) {
             changeGPASettings(course.id, { "gr": e.target.value });
         } else {
             calculateGPA2();
@@ -8251,6 +10145,50 @@ function widgetContainerAnchor(container) {
     return document.querySelector("#DashboardCard_Container") || container;
 }
 
+/*
+Canvas scrolls the dashboard down to its card grid once the cards render. Our Top widget row
+is inserted above that grid, so the scroll lands on the cards and leaves the widgets above the
+fold. Once the row is in place, pull the page back to the row's top - but only in the first
+moments of a page load and only until the user scrolls, so a deliberate scroll is never
+fought with.
+*/
+const crTopWidgetScroll = { armed: false, userScrolled: false, timers: [] };
+
+function crStopTopWidgetScrollGuard() {
+    crTopWidgetScroll.userScrolled = true;
+    crTopWidgetScroll.timers.forEach(t => clearTimeout(t));
+    crTopWidgetScroll.timers = [];
+}
+
+function crScrollToTopWidgets() {
+    if (crTopWidgetScroll.userScrolled) return;
+    const row = document.querySelector(".canvasrefined-widget-row[data-area='top']");
+    if (!row || !row.isConnected) return;
+    if (!row.querySelector(":scope > .canvasrefined-widget-slot")) return;
+    const rowTop = row.getBoundingClientRect().top + window.scrollY;
+    const overshoot = window.scrollY - rowTop;
+    // Already at or above the row's top: nothing of it is hidden, leave the scroll alone.
+    if (overshoot <= 2) return;
+    // Only correct the scroll our own row caused: Canvas lands exactly on the card grid, so
+    // it overshoots the row by about the row's own height. A deeper position is the user's
+    // (or a restored one) and must not be yanked away.
+    if (overshoot > row.getBoundingClientRect().height + 48) return;
+    window.scrollTo({ top: Math.max(0, rowTop), behavior: "auto" });
+}
+
+// Armed once per page load, the first time the Top row gets a widget.
+function crArmTopWidgetScrollGuard() {
+    if (crTopWidgetScroll.armed) return;
+    crTopWidgetScroll.armed = true;
+    ["wheel", "touchmove", "keydown"].forEach(evt => {
+        window.addEventListener(evt, crStopTopWidgetScrollGuard, { passive: true, once: true });
+    });
+    // Canvas draws, then scrolls a beat later, so check a few times rather than once.
+    [60, 200, 500, 1000, 1800].forEach(delay => {
+        crTopWidgetScroll.timers.push(setTimeout(crScrollToTopWidgets, delay));
+    });
+}
+
 function ensureWidgetRow(area, container) {    const parent = container.parentNode;
     if (!parent) return null;
     let row = parent.querySelector(":scope > .canvasrefined-widget-row[data-area='" + area + "']");
@@ -8279,6 +10217,8 @@ function widgetRowHeight(area) {
 function applyWidgetRowLayout(row, area) {
     const slots = [...row.querySelectorAll(":scope > .canvasrefined-widget-slot")];
     if (!slots.length) { row.remove(); return; }
+    // The Top row sits above Canvas' card grid, which Canvas scrolls to on load.
+    if (area === "top") crArmTopWidgetScrollGuard();
     // Shared row height (px; 0 = auto) so every widget in the row matches.
     const rowHeight = widgetRowHeight(area);
     if (rowHeight > 0) row.style.height = rowHeight + "px";
@@ -8384,33 +10324,191 @@ const GPA_BY_LETTER_PRESET = {
     "F": { "cutoff": 0, "gpa": 0 }
 };
 
-function renderGpaBoundsEditor(host) {
-    if (!host.isConnected) return;
-    chrome.storage.sync.get(["gpa_calc_bounds"], storage => {
-        const bounds = storage["gpa_calc_bounds"];
-        if (!bounds || !host.isConnected) return;
+/*
+The grade-scale editor. Reads and writes one scale: the school-wide one (gpa_calc_bounds),
+or a single course's override (custom_cards[id].gpa_bounds) when the caller passes a course
+id. Rows come from the shared engine, so any label the user adds - "NR", "P", "W" - is a
+first-class grade, and marking one "ignored" keeps it out of the arithmetic while still
+showing on the course row.
+*/
+let gpaEditorCourseId = "";   // "" = school-wide scale
+
+function readGpaScale(courseId, cb) {
+    // A reloaded extension leaves this script without storage: draw the standard scale so the
+    // editor still opens instead of throwing "Extension context invalidated" in the caller.
+    try {
+        if (!courseId) {
+            chrome.storage.sync.get("gpa_calc_bounds", stored => cb((stored && stored["gpa_calc_bounds"]) || {}));
+            return;
+        }
+        chrome.storage.sync.get("custom_cards", stored => {
+            const cards = (stored && stored["custom_cards"]) || {};
+            const key = Object.keys(cards).find(k => String(k) === String(courseId));
+            cb((key && cards[key] && cards[key].gpa_bounds) || {});
+        });
+    } catch (e) {
+        cb({});
+    }
+}
+
+function writeGpaScale(courseId, bounds, cb) {
+    try {
+        if (!courseId) {
+            chrome.storage.sync.set({ "gpa_calc_bounds": bounds }, cb);
+            return;
+        }
+        chrome.storage.sync.get("custom_cards", stored => {
+            const cards = { ...((stored && stored["custom_cards"]) || {}) };
+            const key = Object.keys(cards).find(k => String(k) === String(courseId)) || String(courseId);
+            cards[key] = { ...(cards[key] || {}), gpa_bounds: bounds };
+            chrome.storage.sync.set({ "custom_cards": cards }, cb);
+        });
+    } catch (e) {
+        // Nothing can be saved without a live extension context; keep the UI responsive.
+        if (cb) cb();
+    }
+}
+
+// Drop a course's override so it goes back to the school-wide scale.
+function clearGpaScaleOverride(courseId, cb) {
+    chrome.storage.sync.get("custom_cards", stored => {
+        const cards = { ...((stored && stored["custom_cards"]) || {}) };
+        const key = Object.keys(cards).find(k => String(k) === String(courseId));
+        if (key && cards[key]) {
+            const copy = { ...cards[key] };
+            delete copy.gpa_bounds;
+            cards[key] = copy;
+        }
+        chrome.storage.sync.set({ "custom_cards": cards }, cb);
+    });
+}
+
+function gpaScaleEditorHost() {
+    return document.querySelector("#canvasrefined-gpa-modal .cr-gpa-modal-bounds");
+}
+
+function setGpaEditorScope(courseId) {
+    gpaEditorCourseId = courseId ? String(courseId) : "";
+    const host = gpaScaleEditorHost();
+    if (host) renderGpaBoundsEditor(host, gpaEditorCourseId);
+}
+
+function renderGpaBoundsEditor(host, courseId) {
+    if (!host || !host.isConnected) return;
+    if (courseId !== undefined) gpaEditorCourseId = courseId ? String(courseId) : "";
+    const scope = gpaEditorCourseId;
+
+    readGpaScale(scope, stored => {
+        if (!host.isConnected) return;
+        // An empty override means "same as school-wide": edit a copy of the inherited rows so
+        // the first tweak starts from what the user sees, then saves as an override.
+        let bounds = stored && Object.keys(stored).length ? stored : null;
+        const inheriting = !bounds;
+        if (!bounds) bounds = scope ? { ...globalGpaScale() } : crGpa.standardBounds();
+
+        const rows = crGpa.normalizeScale(bounds);
         host.textContent = "";
-        GPA_BOUNDS_ORDER.forEach(key => {
+
+        rows.forEach(rowData => {
+            const key = rowData.label;
             const row = document.createElement("label");
             row.className = "cr-gpa-row";
+            // Labels can come from a shared theme, so they are set as text, never as markup.
             row.innerHTML =
-                '<span class="cr-gpa-chip">' + key + '</span>' +
                 '<span class="cr-gpa-field"><input class="cr-gpa-input" data-field="cutoff" type="text" inputmode="decimal"><span class="cr-gpa-suffix">%</span></span>' +
                 '<span class="cr-gpa-field"><input class="cr-gpa-input" data-field="gpa" type="text" inputmode="decimal"><span class="cr-gpa-suffix">' + getMsg("gpa_pts_abbr", "pts") + '</span></span>';
+            const chip = document.createElement("span");
+            chip.className = "cr-gpa-chip";
+            chip.textContent = key;
+            row.insertBefore(chip, row.firstChild);
             const [cutoff, gpa] = row.querySelectorAll("input");
-            cutoff.value = bounds[key].cutoff;
-            gpa.value = bounds[key].gpa;
-            const save = field => () => {
-                chrome.storage.sync.get(["gpa_calc_bounds"], existing => {
-                    chrome.storage.sync.set({ "gpa_calc_bounds": { ...existing["gpa_calc_bounds"], [key]: { ...existing["gpa_calc_bounds"][key], [field]: parseFloat(field === "cutoff" ? cutoff.value : gpa.value) } } });
+            cutoff.value = rowData.min;
+            gpa.value = rowData.ignored === true ? "" : rowData.points;
+
+            const save = (payload, done) => {
+                readGpaScale(scope, current => {
+                    const base = current && Object.keys(current).length ? current : { ...bounds };
+                    const next = { ...base, [key]: { ...(base[key] || {}), ...payload } };
+                    writeGpaScale(scope, next, () => { if (done) done(); });
                 });
             };
-            cutoff.addEventListener("change", save("cutoff"));
-            gpa.addEventListener("change", save("gpa"));
+            cutoff.addEventListener("change", () => save({ cutoff: parseFloat(cutoff.value) }));
+            // A blank points box is how a grade stays out of the maths now (NR, P, W, CR): the
+            // label still shows, the row stops contributing.
+            gpa.addEventListener("change", () => {
+                const raw = gpa.value.trim();
+                if (raw === "") save({ ignored: true });
+                else save({ gpa: parseFloat(raw), ignored: false });
+            });
+
+            const del = document.createElement("button");
+            del.type = "button";
+            del.className = "cr-gpa-del";
+            del.textContent = "\u00d7";
+            del.title = getMsg("gpa_remove_grade", "Remove this grade");
+            del.addEventListener("click", () => {
+                readGpaScale(scope, current => {
+                    const base = { ...(current && Object.keys(current).length ? current : bounds) };
+                    delete base[key];
+                    writeGpaScale(scope, base, () => renderGpaBoundsEditor(host, scope));
+                });
+            });
+            row.appendChild(del);
             host.appendChild(row);
         });
+
+        // Add a grade: any label the school uses, including one it never awards.
+        const addRow = document.createElement("div");
+        addRow.className = "cr-gpa-row cr-gpa-row-add";
+        addRow.innerHTML =
+            '<input class="cr-gpa-input cr-gpa-new-label" type="text" maxlength="4" placeholder="' + getMsg("gpa_new_grade", "Grade") + '">' +
+            '<span class="cr-gpa-field"><input class="cr-gpa-input cr-gpa-new-min" type="text" inputmode="decimal" placeholder="0"><span class="cr-gpa-suffix">%</span></span>' +
+            '<span class="cr-gpa-field"><input class="cr-gpa-input cr-gpa-new-points" type="text" inputmode="decimal" placeholder="0"><span class="cr-gpa-suffix">' + getMsg("gpa_pts_abbr", "pts") + '</span></span>';
+        const addBtn = document.createElement("button");
+        addBtn.type = "button";
+        addBtn.className = "cr-gpa-add";
+        addBtn.textContent = getMsg("gpa_add_grade", "+ Add grade");
+        addBtn.addEventListener("click", () => {
+            const label = (addRow.querySelector(".cr-gpa-new-label").value || "").trim();
+            const min = parseFloat(addRow.querySelector(".cr-gpa-new-min").value);
+            const points = parseFloat(addRow.querySelector(".cr-gpa-new-points").value);
+            if (!label) return;
+            readGpaScale(scope, current => {
+                const base = { ...(current && Object.keys(current).length ? current : bounds) };
+                base[label] = { cutoff: Number.isFinite(min) ? min : 0, gpa: Number.isFinite(points) ? points : 0 };
+                writeGpaScale(scope, base, () => renderGpaBoundsEditor(host, scope));
+            });
+        });
+        addRow.appendChild(addBtn);
+        host.appendChild(addRow);
+
         const modal = host.closest("#canvasrefined-gpa-modal");
         if (modal) {
+            // Scoped to a course: a bar puts the course name and a way back in view, so the
+            // global scale is always one click away (the ⚙ alone used to be a dead end).
+            const scopeBar = modal.querySelector(".cr-gpa-scope-bar");
+            const scopeName = modal.querySelector(".cr-gpa-scope-name");
+            const backBtn = modal.querySelector(".cr-gpa-scope-back");
+            const rowText = scope ? document.querySelector('.canvasrefined-gpa-course[data-course-id="' + scope + '"] .cr-gpa-name-text') : null;
+            const courseName = scope
+                ? ((rowText && rowText.textContent.trim()) || crCourseDisplayName(scope, options.custom_cards?.[scope]?.name || "") || getMsg("gpa_this_course", "This course"))
+                : "";
+            if (scopeBar) scopeBar.style.display = scope ? "flex" : "none";
+            if (scopeName) scopeName.textContent = scope
+                ? (inheriting
+                    ? getMsg("gpa_scope_inherits", "{{COURSE}} - using the school-wide scale").replace("{{COURSE}}", courseName)
+                    : getMsg("gpa_scope_own", "{{COURSE}} - has its own scale").replace("{{COURSE}}", courseName))
+                : "";
+            if (backBtn) backBtn.onclick = () => setGpaEditorScope("");
+            // Highlight the row being edited, so the pane and the table agree.
+            modal.querySelectorAll(".canvasrefined-gpa-course").forEach((row) => {
+                row.classList.toggle("is-scoped", scope !== "" && row.dataset.courseId === scope);
+            });
+            const resetBtn = modal.querySelector(".cr-gpa-scope-reset");
+            if (resetBtn) {
+                resetBtn.style.display = scope && !inheriting ? "" : "none";
+                resetBtn.onclick = () => clearGpaScaleOverride(scope, () => setGpaEditorScope(""));
+            }
             const json = JSON.stringify(bounds);
             modal.querySelectorAll(".cr-gpa-preset").forEach(btn => {
                 const preset = btn.dataset.preset === "letter" ? GPA_BY_LETTER_PRESET : GPA_PLUS_MINUS_PRESET;
@@ -8420,7 +10518,115 @@ function renderGpaBoundsEditor(host) {
     });
 }
 
+/*
+A tiny button on each course row opens the scale pane scoped to that course (user request:
+one course can need a friendlier curve than the school default). The rows live in the card
+and are moved into the modal, so the buttons are added when the modal opens and removed when
+it closes.
+*/
+// "Advanced GPA" gates the scale-editing tools. Off (the default) leaves exactly the old
+// calculator: presets plus two editable numbers per row. On adds custom grades, the
+// "In GPA" box per row and per-course scales.
+function applyGpaAdvancedMode(modal) {
+    if (!modal) return;
+    const advanced = options.gpa_advanced === true;
+    // The overlay carries the id, the styled dialog is its child: the class has to sit on
+    // the element the .cr-gpa-modal rules select, otherwise nothing but the switch changes.
+    const dialog = modal.querySelector(".cr-gpa-modal") || modal;
+    dialog.classList.toggle("is-advanced", advanced);
+    modal.classList.toggle("is-advanced", advanced);
+    const toggle = modal.querySelector("#cr-gpa-adv-toggle");
+    if (toggle) toggle.setAttribute("aria-checked", advanced ? "true" : "false");
+    if (!advanced) {
+        // Leaving advanced mode while a course scale is open would edit an invisible scale.
+        gpaEditorCourseId = "";
+    }
+}
+
+/*
+The advanced "Weighted GPA" section. Two numbers carry the whole school-specific part of a
+weighted GPA - what an AP/IB course earns on top of its grade points and what an Honors
+course earns (US default 1 and 0.5). Whether the weighted average is shown at all stays the
+Widgets tab's gpa_calc_weighted switch, so the two never drift apart.
+*/
+
+// 1 shows as "1" rather than "1.0", but a half point keeps its decimal.
+function gpaBonusText(weight) {
+    return String(Math.round(gpaBonus(weight) * 100) / 100);
+}
+
+function syncGpaWeightSection(modal) {
+    if (!modal || !modal.isConnected) return;
+    [["#cr-gpa-bonus-ap", "ap"], ["#cr-gpa-bonus-honors", "honors"]].forEach(([selector, weight]) => {
+        const input = modal.querySelector(selector);
+        // Never overwrite the box the user is typing into.
+        if (input && document.activeElement !== input) input.value = gpaBonusText(weight);
+    });
+    // The header tile mirrors the card, and the card only draws the weighted column when it
+    // is switched on from the Widgets tab - so the tile follows the same switch here.
+    const tile = modal.querySelector('[data-gpa-mirror="weighted"]');
+    if (tile) tile.style.display = options.gpa_calc_weighted === true ? "" : "none";
+}
+
+function setupGpaWeightControls(modal) {
+    if (!modal) return;
+    [
+        ["#cr-gpa-bonus-ap", "ap", "gpa_calc_ap_bonus"],
+        ["#cr-gpa-bonus-honors", "honors", "gpa_calc_honors_bonus"],
+    ].forEach(([selector, weight, key]) => {
+        const input = modal.querySelector(selector);
+        if (!input) return;
+        input.addEventListener("change", () => {
+            const raw = parseFloat(input.value);
+            const next = Number.isFinite(raw) && raw >= 0 ? Math.min(raw, GPA_BONUS_MAX) : null;
+            // A typo ("half", "-1") falls back to the stored number instead of to zero.
+            input.value = next === null ? gpaBonusText(weight) : String(Math.round(next * 100) / 100);
+            if (next === null) return;
+            options = { ...options, [key]: next };
+            chrome.storage.sync.set({ [key]: next });
+            calculateGPA2();
+        });
+        // Enter commits, like the scale rows do on blur.
+        input.addEventListener("keydown", (e) => {
+            if (e.key !== "Enter") return;
+            e.preventDefault();
+            input.blur();
+        });
+    });
+    syncGpaWeightSection(modal);
+}
+
+// Per-course scale button: the settings glyph, inheriting the button's colour so it matches
+// the theme instead of being a fixed-black icon.
+const CR_GEAR_SVG = '<svg viewBox="0 0 24 24" fill="none" aria-hidden="true">' +
+    '<path d="M15 12C15 13.6569 13.6569 15 12 15C10.3431 15 9 13.6569 9 12C9 10.3431 10.3431 9 12 9C13.6569 9 15 10.3431 15 12Z" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>' +
+    '<path d="M12.9046 3.06005C12.6988 3 12.4659 3 12 3C11.5341 3 11.3012 3 11.0954 3.06005C10.7942 3.14794 10.5281 3.32808 10.3346 3.57511C10.2024 3.74388 10.1159 3.96016 9.94291 4.39272C9.69419 5.01452 9.00393 5.33471 8.36857 5.123L7.79779 4.93281C7.3929 4.79785 7.19045 4.73036 6.99196 4.7188C6.70039 4.70181 6.4102 4.77032 6.15701 4.9159C5.98465 5.01501 5.83376 5.16591 5.53197 5.4677C5.21122 5.78845 5.05084 5.94882 4.94896 6.13189C4.79927 6.40084 4.73595 6.70934 4.76759 7.01551C4.78912 7.2239 4.87335 7.43449 5.04182 7.85566C5.30565 8.51523 5.05184 9.26878 4.44272 9.63433L4.16521 9.80087C3.74031 10.0558 3.52786 10.1833 3.37354 10.3588C3.23698 10.5141 3.13401 10.696 3.07109 10.893C3 11.1156 3 11.3658 3 11.8663C3 12.4589 3 12.7551 3.09462 13.0088C3.17823 13.2329 3.31422 13.4337 3.49124 13.5946C3.69158 13.7766 3.96395 13.8856 4.50866 14.1035C5.06534 14.3261 5.35196 14.9441 5.16236 15.5129L4.94721 16.1584C4.79819 16.6054 4.72367 16.829 4.7169 17.0486C4.70875 17.3127 4.77049 17.5742 4.89587 17.8067C5.00015 18.0002 5.16678 18.1668 5.5 18.5C5.83323 18.8332 5.99985 18.9998 6.19325 19.1041C6.4258 19.2295 6.68733 19.2913 6.9514 19.2831C7.17102 19.2763 7.39456 19.2018 7.84164 19.0528L8.36862 18.8771C9.00393 18.6654 9.6942 18.9855 9.94291 19.6073C10.1159 20.0398 10.2024 20.2561 10.3346 20.4249C10.5281 20.6719 10.7942 20.8521 11.0954 20.94C11.3012 21 11.5341 21 12 21C12.4659 21 12.6988 21 12.9046 20.94C13.2058 20.8521 13.4719 20.6719 13.6654 20.4249C13.7976 20.2561 13.8841 20.0398 14.0571 19.6073C14.3058 18.9855 14.9961 18.6654 15.6313 18.8773L16.1579 19.0529C16.605 19.2019 16.8286 19.2764 17.0482 19.2832C17.3123 19.2913 17.5738 19.2296 17.8063 19.1042C17.9997 18.9999 18.1664 18.8333 18.4996 18.5001C18.8328 18.1669 18.9994 18.0002 19.1037 17.8068C19.2291 17.5743 19.2908 17.3127 19.2827 17.0487C19.2759 16.8291 19.2014 16.6055 19.0524 16.1584L18.8374 15.5134C18.6477 14.9444 18.9344 14.3262 19.4913 14.1035C20.036 13.8856 20.3084 13.7766 20.5088 13.5946C20.6858 13.4337 20.8218 13.2329 20.9054 13.0088C21 12.7551 21 12.4589 21 11.8663C21 11.3658 21 11.1156 20.9289 10.893C20.866 10.696 20.763 10.5141 20.6265 10.3588C20.4721 10.1833 20.2597 10.0558 19.8348 9.80087L19.5569 9.63416C18.9478 9.26867 18.6939 8.51514 18.9578 7.85558C19.1262 7.43443 19.2105 7.22383 19.232 7.01543C19.2636 6.70926 19.2003 6.40077 19.0506 6.13181C18.9487 5.94875 18.7884 5.78837 18.4676 5.46762C18.1658 5.16584 18.0149 5.01494 17.8426 4.91583C17.5894 4.77024 17.2992 4.70174 17.0076 4.71872C16.8091 4.73029 16.6067 4.79777 16.2018 4.93273L15.6314 5.12287C14.9961 5.33464 14.3058 5.0145 14.0571 4.39272C13.8841 3.96016 13.7976 3.74388 13.6654 3.57511C13.4719 3.32808 13.2058 3.14794 12.9046 3.06005Z" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>' +
+    '</svg>';
+
+function ensureGpaRowScaleButtons() {
+    const modal = document.getElementById("canvasrefined-gpa-modal");
+    if (!modal) return;
+    modal.querySelectorAll(".canvasrefined-gpa-course").forEach(row => {
+        if (row.querySelector(".cr-gpa-scale-btn")) return;
+        const id = row.dataset.courseId || "";
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "cr-gpa-scale-btn";
+        btn.innerHTML = CR_GEAR_SVG;
+        btn.title = getMsg("gpa_course_scale", "Use a different grade scale for this course");
+        btn.addEventListener("click", (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            // Second click on the same course returns to the school-wide scale.
+            setGpaEditorScope(gpaEditorCourseId === String(id) ? "" : id);
+        });
+        // Last column, right after the "Save custom grade" checkbox.
+        row.appendChild(btn);
+    });
+}
+
 function closeGpaModal(dashboardContainer, container, container2) {
+    document.querySelectorAll("#canvasrefined-gpa-modal .cr-gpa-scale-btn").forEach(btn => btn.remove());
     const modal = document.getElementById("canvasrefined-gpa-modal");
     if (modal) {
         if (modal.__crKeyHandler) document.removeEventListener("keydown", modal.__crKeyHandler);
@@ -8443,10 +10649,14 @@ function openGpaModal(dashboardContainer, container, container2) {
                     <span class="cr-gpa-title">${getMsg("gpa_calculator_title", "GPA Calculator")}</span>
                     <span class="cr-gpa-subtitle">${getMsg("gpa_autosave", "Changes save automatically")}</span>
                 </div>
+                <button type="button" class="cr-gpa-adv" id="cr-gpa-adv-toggle" role="switch" aria-checked="false"
+                        title="${getMsg("gpa_advanced_hint", "Custom grades, per-course scales, weighted GPA points and grades left out of the GPA.")}">
+                    <span class="cr-gpa-adv-label">${getMsg("gpa_advanced", "Advanced GPA")}</span>
+                    <span class="cr-gpa-adv-track"><span class="cr-gpa-adv-knob"></span></span>
+                </button>
                 <div class="cr-gpa-results">
                     <div class="cr-gpa-result" data-gpa-mirror="unweighted"><span class="cr-gpa-result-value">--</span><span class="cr-gpa-result-label">${getMsg("gpa_current", "Current")}</span></div>
                     <div class="cr-gpa-result" data-gpa-mirror="weighted"><span class="cr-gpa-result-value">--</span><span class="cr-gpa-result-label">${getMsg("gpa_weighted", "Weighted")}</span></div>
-                    <div class="cr-gpa-result" data-gpa-mirror="cumulative"><span class="cr-gpa-result-value">--</span><span class="cr-gpa-result-label">${getMsg("gpa_cumulative", "Cumulative")}</span></div>
                 </div>
                 <button class="cr-gpa-close" type="button" aria-label="${getMsg("close", "Close")}">
                     <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
@@ -8454,26 +10664,50 @@ function openGpaModal(dashboardContainer, container, container2) {
             </header>
             <div class="cr-gpa-body">
                 <section class="cr-gpa-pane cr-gpa-pane-courses">
-                    <div class="cr-gpa-pane-head">${getMsg("gpa_courses", "Courses")}</div>
-                    <div class="cr-gpa-colhead" aria-hidden="true"><span></span><span>${getMsg("gpa_col_course", "Course")}</span><span>${getMsg("gpa_col_grade", "Grade")}</span><span>${getMsg("gpa_col_credits", "Credits")}</span><span>${getMsg("gpa_col_course_type", "Course type")}</span><span class="cr-gpa-colhead-custom">${getMsg("gpa_col_custom_grade", "Custom grade")}</span></div>
+                    <div class="cr-gpa-pane-head cr-gpa-pane-head-row">
+                        <span>${getMsg("gpa_courses", "Courses")}</span>
+                        <span class="cr-gpa-detect-status" id="cr-gpa-detect-status" role="status" aria-live="polite"></span>
+                        <button type="button" class="cr-gpa-detect" id="cr-gpa-detect"
+                                title="${getMsg("gpa_autodetect_hint", "Fill in AP/IB and Honors from the course names. Courses set to \u201cDo not count\u201d are left alone.")}">
+                            <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v3"/><path d="M12 18v3"/><path d="M3 12h3"/><path d="M18 12h3"/><path d="m5.6 5.6 2.1 2.1"/><path d="m16.3 16.3 2.1 2.1"/><path d="m18.4 5.6-2.1 2.1"/><path d="m7.7 16.3-2.1 2.1"/></svg>
+                            <span>${getMsg("gpa_autodetect", "Auto-detect types")}</span>
+                        </button>
+                    </div>
+                    <div class="cr-gpa-colhead" aria-hidden="true"><span></span><span>${getMsg("gpa_col_course", "Course")}</span><span>${getMsg("gpa_col_grade", "Grade")}</span><span>${getMsg("gpa_col_credits", "Credits")}</span><span>${getMsg("gpa_col_course_type", "Course type")}</span><span class="cr-gpa-colhead-custom">${getMsg("gpa_save_custom", "Save custom grade")}</span><span></span></div>
                     <div class="cr-gpa-courses-host"></div>
                 </section>
                 <aside class="cr-gpa-pane cr-gpa-pane-scale">
                     <div class="cr-gpa-pane-head">${getMsg("gpa_grade_scale", "Grade scale")}</div>
+                    <div class="cr-gpa-scope-bar" style="display:none;">
+                        <button type="button" class="cr-gpa-scope-back">${getMsg("gpa_scope_back", "\u2190 All courses")}</button>
+                        <span class="cr-gpa-scope-name"></span>
+                    </div>
                     <div class="cr-gpa-seg">
                         <button class="cr-gpa-preset" data-preset="plusminus" type="button">${getMsg("gpa_scale_plusminus", "+/- Scale")}</button>
                         <button class="cr-gpa-preset" data-preset="letter" type="button">${getMsg("gpa_scale_letter", "Letter only")}</button>
                     </div>
                     <div class="cr-gpa-scale-head" aria-hidden="true"><span></span><span>${getMsg("gpa_min_pct", "Min %")}</span><span>GPA</span></div>
+                    <button type="button" class="cr-gpa-scope-reset" style="display:none;">${getMsg("gpa_scope_remove", "Remove this course's scale")}</button>
                     <div class="cr-gpa-modal-bounds"></div>
-                    <p class="cr-gpa-note">${getMsg("gpa_scale_note", "A percentage earns the GPA of the first row whose Min % is at or below it. If your school doesn't use +/- grades, set the Min % of the +/- rows to 101 to take them out of the math.")}</p>
+                    <p class="cr-gpa-note cr-gpa-note-adv">${getMsg("gpa_ignore_note", "Leave a row's GPA points empty for grades that should show a letter but stay out of the maths (NR, P, W, CR).")}</p>
+                    <!-- Advanced-only: the weighted-GPA numbers. Hidden until the switch above is on. -->
+                    <section class="cr-gpa-weights" id="cr-gpa-weights">
+                        <div class="cr-gpa-pane-head">${getMsg("gpa_weight_section", "Weighted GPA")}</div>
+                        <label class="cr-gpa-weight-row" for="cr-gpa-bonus-ap">
+                            <span class="cr-gpa-weight-label">${getMsg("gpa_ap_bonus", "AP/IB bonus")}</span>
+                            <span class="cr-gpa-field"><input class="cr-gpa-input" id="cr-gpa-bonus-ap" type="text" inputmode="decimal"><span class="cr-gpa-suffix">${getMsg("gpa_pts_abbr", "pts")}</span></span>
+                        </label>
+                        <label class="cr-gpa-weight-row" for="cr-gpa-bonus-honors">
+                            <span class="cr-gpa-weight-label">${getMsg("gpa_honors_bonus", "Honors bonus")}</span>
+                            <span class="cr-gpa-field"><input class="cr-gpa-input" id="cr-gpa-bonus-honors" type="text" inputmode="decimal"><span class="cr-gpa-suffix">${getMsg("gpa_pts_abbr", "pts")}</span></span>
+                        </label>
+                    </section>
                 </aside>
             </div>
         </div>`;
     document.body.appendChild(modal);
 
     if (options.gpa_calc_weighted !== true) modal.querySelector('[data-gpa-mirror="weighted"]').style.display = "none";
-    if (options.gpa_calc_cumulative !== true) modal.querySelector('[data-gpa-mirror="cumulative"]').style.display = "none";
 
     // Seed the tiles from the card's numbers; calculateGPA2 keeps them live.
     modal.querySelectorAll("[data-gpa-mirror]").forEach(tile => {
@@ -8485,16 +10719,62 @@ function openGpaModal(dashboardContainer, container, container2) {
     container.style.display = "block";
 
     const boundsHost = modal.querySelector(".cr-gpa-modal-bounds");
-    renderGpaBoundsEditor(boundsHost);
+    gpaEditorCourseId = "";
+    applyGpaAdvancedMode(modal);
+    renderGpaBoundsEditor(boundsHost, "");
+    setupGpaWeightControls(modal);
+    modal.querySelector("#cr-gpa-adv-toggle")?.addEventListener("click", () => {
+        const next = options.gpa_advanced !== true;
+        options = { ...options, gpa_advanced: next };
+        chrome.storage.sync.set({ "gpa_advanced": next });
+        applyGpaAdvancedMode(modal);
+        renderGpaBoundsEditor(boundsHost, gpaEditorCourseId);
+    });
+    // Presets replace the scale currently in the editor, so a course override can be reset
+    // to "+/-" or "letter only" without touching the school-wide scale.
     modal.querySelector('[data-preset="plusminus"]').addEventListener("click", () => {
-        chrome.storage.sync.set({ "gpa_calc_bounds": GPA_PLUS_MINUS_PRESET }, () => renderGpaBoundsEditor(boundsHost));
+        writeGpaScale(gpaEditorCourseId, JSON.parse(JSON.stringify(GPA_PLUS_MINUS_PRESET)), () => renderGpaBoundsEditor(boundsHost, gpaEditorCourseId));
     });
     modal.querySelector('[data-preset="letter"]').addEventListener("click", () => {
-        chrome.storage.sync.set({ "gpa_calc_bounds": GPA_BY_LETTER_PRESET }, () => renderGpaBoundsEditor(boundsHost));
+        writeGpaScale(gpaEditorCourseId, JSON.parse(JSON.stringify(GPA_BY_LETTER_PRESET)), () => renderGpaBoundsEditor(boundsHost, gpaEditorCourseId));
+    });
+    ensureGpaRowScaleButtons();
+
+    // Manual detection pass: re-runs the classification on purpose, so it may change a
+    // course the automatic pass had already filled, but never an excluded ("Do not count")
+    // one. The result is reported inline for a few seconds.
+    const detectBtn = modal.querySelector("#cr-gpa-detect");
+    if (detectBtn) detectBtn.addEventListener("click", async () => {
+        const status = modal.querySelector("#cr-gpa-detect-status");
+        detectBtn.disabled = true;
+        if (status) status.textContent = "";
+        try {
+            const result = await applyGpaCourseTypes(await getGrades(), { overwrite: true });
+            if (status) {
+                status.textContent = result.count
+                    ? replaceCountPlaceholder(getMsg("gpa_autodetect_updated", "{{COUNT}} updated"), result.count)
+                    : result.detected
+                        ? getMsg("gpa_autodetect_uptodate", "Already up to date")
+                        : getMsg("gpa_autodetect_none", "No AP, IB or Honors courses found");
+                setTimeout(() => { if (status.isConnected) status.textContent = ""; }, 5000);
+            }
+        } catch (e) {
+            logError(e);
+        } finally {
+            detectBtn.disabled = false;
+        }
     });
 
     const close = () => closeGpaModal(dashboardContainer, container, container2);
-    modal.__crKeyHandler = (e) => { if (e.key === "Escape") close(); };
+    modal.__crKeyHandler = (e) => {
+        if (e.key !== "Escape") return;
+        // Canvas' own key handlers act on the same Escape and throw when the dialog they want
+        // to close is not the one that is open ("... reading 'removeListeners'"), so claim the
+        // key for as long as our dialog is up.
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        close();
+    };
     document.addEventListener("keydown", modal.__crKeyHandler);
     modal.querySelector(".cr-gpa-close").addEventListener("click", close);
     modal.addEventListener("mousedown", (e) => { if (e.target === modal) close(); });
@@ -8545,7 +10825,7 @@ function setupGPACalc() {
 
         if (!alreadyRendered) {
             // Render the shell now (with "--") and fill the numbers once grades resolve.
-            container2.innerHTML = `<h3 class="canvasrefined-gpa-header">${getMsg("gpa_header", "GPA")}</h3><div><div><p id="canvasrefined-gpa-unweighted">--</p><p>${getMsg("gpa_current", "Current")}</p></div><div style="display:${options["gpa_calc_weighted"] ? "block" : "none"}"><p id="canvasrefined-gpa-weighted">--</p><p>${getMsg("gpa_weighted", "Weighted")}</p></div><div style="display:${options["gpa_calc_cumulative"] ? "block" : "none"}"><p id="canvasrefined-gpa-cumulative">--</p><p>${getMsg("gpa_cumulative", "Cumulative")}</p></div></div>`;
+            container2.innerHTML = `<h3 class="canvasrefined-gpa-header">${getMsg("gpa_header", "GPA")}</h3><div><div><p id="canvasrefined-gpa-unweighted">--</p><p>${getMsg("gpa_current", "Current")}</p></div><div style="display:${options["gpa_calc_weighted"] ? "block" : "none"}"><p id="canvasrefined-gpa-weighted">--</p><p>${getMsg("gpa_weighted", "Weighted")}</p></div></div>`;
             let editBtn = makeElement("button", container2, { "className": "canvasrefined-gpa-edit-btn", "textContent": chrome.i18n.getMessage("gpa_edit_calculator") || "Edit Calculator" });
 
             container.innerHTML = '<h3 class="canvasrefined-gpa-header">' + (chrome.i18n.getMessage("gpa_calculator_title") || chrome.i18n.getMessage("gpa_calculator") || "GPA Calculator") + '</h3><div class="canvasrefined-gpa-courses-container"><div class="canvasrefined-gpa-courses"></div></div>';
@@ -8558,9 +10838,7 @@ function setupGPACalc() {
             container.dataset.canvasrefinedGpaRendered = "true";
         } else {
             const weighted = container2.querySelector("#canvasrefined-gpa-weighted")?.parentElement;
-            const cumulative = container2.querySelector("#canvasrefined-gpa-cumulative")?.parentElement;
             if (weighted) weighted.style.display = options.gpa_calc_weighted ? "block" : "none";
-            if (cumulative) cumulative.style.display = options.gpa_calc_cumulative ? "block" : "none";
         }
 
         placeGPAElements(dashboardContainer, container, container2);
@@ -8572,13 +10850,20 @@ function setupGPACalc() {
             }
         } catch (e) {}
 
-        grades?.then(result => {
+        // getGrades() hands back the cached response while it is fresh and refetches once a
+        // navigation marked it stale, so the GPA column never sits on a page-load snapshot.
+        getGrades()?.then(async result => {
             const location = container.querySelector(".canvasrefined-gpa-courses");
             if (!location || !container.isConnected) return;
+            // First render with grades in hand: fill in course types once (latched, so this
+            // is a no-op on every later load). Before the rows are built, so the dropdowns
+            // come up already showing the detected type.
+            try { await maybeApplyGpaCourseTypes(result); } catch (e) { logError(e); }
+            // The dashboard can re-render during that storage round trip; a detached
+            // container must not get rows (and a "populated" marker) it will never show.
+            if (!container.isConnected || !location.isConnected) return;
             if (container.dataset.canvasrefinedGpaPopulated !== "true") {
                 location.textContent = "";
-                const cumulative = createGPACalcCourse(location, { "id": "cumulative", "enrollments": [{ "has_grading_periods": true, "current_period_computed_current_score": 0 }] });
-                if (cumulative) cumulative.id = "canvasrefined-cumulative-gpa";
                 result.forEach(course => createGPACalcCourse(location, course));
                 container.dataset.canvasrefinedGpaPopulated = "true";
             }
@@ -10457,8 +12742,13 @@ function customFontSelector() {
 }
 
 function loadCustomFont() {
-    // Quiz safe mode: don't override fonts on quiz pages.
-    if (quizSafeModeActive()) return;
+    // Quiz safe mode: don't override fonts on quiz pages - and drop anything a previous
+    // render left behind, since a live toggle on a /take page does not reload.
+    if (quizSafeModeActive()) {
+        document.querySelector("#custom_font_link")?.remove();
+        document.querySelector("#custom_font")?.remove();
+        return;
+    }
     let link = document.querySelector("#custom_font_link");
     let style = document.querySelector("#custom_font");
 
@@ -10577,7 +12867,12 @@ function cardGridMetrics() {
 }
 
 function applyAestheticChanges() {
-    if (quizSafeModeActive()) return;
+    // Quiz safe mode: no aesthetic tweaks and no custom CSS, and remove the stylesheet a
+    // previous render may have injected (a live toggle does not reload a /take page).
+    if (quizSafeModeActive()) {
+        document.getElementById("canvasrefined-aesthetics")?.remove();
+        return;
+    }
     let style = document.querySelector("#canvasrefined-aesthetics") || document.createElement('style');
     style.id = "canvasrefined-aesthetics";
     style.textContent = "";
@@ -10787,7 +13082,8 @@ function setupQuizSafeModeBanner() {
     if (!isQuizPreTakePage()) return;
     if (document.getElementById("canvasrefined-quiz-safe-banner")) return;
 
-    chrome.storage.local.get("quiz_safe_mode_reminder_dismissed", local => {
+    // "Don't show again" is a preference, so it lives in storage.sync.
+    Sync.read("quiz_safe_mode_reminder_dismissed").then(local => {
         if (local && local.quiz_safe_mode_reminder_dismissed === true) return;
         chrome.storage.sync.get("quiz_safe_mode", sync => {
             const safeModeOn = sync && sync.quiz_safe_mode === true;
@@ -10819,7 +13115,7 @@ function injectQuizSafeModeBanner(safeModeOn) {
 
         makeElement("p", banner, {
             className: "canvasrefined-quiz-safe-info",
-            textContent: chrome.i18n.getMessage("quiz_safe_desc") || "This extension hasn't been 100% approved by all teachers. Quiz Safe Mode turns off most Canvas Refined features that could interfere with this quiz page, giving you the default Canvas quiz experience.",
+            textContent: chrome.i18n.getMessage("quiz_safe_desc") || "Some teachers consider extensions a risk during quizzes. Quiz Safe Mode turns off backgrounds, the custom sidebar, fonts, animations, custom CSS, personal-details hiding, global search, reminders and Grade Analytics on quiz pages. Dark mode stays on.",
         });
 
         const toggleRow = makeElement("div", banner, { className: "canvasrefined-quiz-safe-row" });
@@ -10842,7 +13138,7 @@ function injectQuizSafeModeBanner(safeModeOn) {
             title: chrome.i18n.getMessage("quiz_dont_show_title") || "Hides this reminder permanently. You can still toggle Quiz Safe Mode in the extension popup.",
         });
         dismissBtn.addEventListener("click", () => {
-            chrome.storage.local.set({ quiz_safe_mode_reminder_dismissed: true });
+            Sync.write({ quiz_safe_mode_reminder_dismissed: true });
             banner.remove();
         });
 
@@ -10900,7 +13196,11 @@ let _gsPrewarmScheduled = false;
 let _gsShortcutBound = false;
 
 function setupGlobalSearch() {
-    if (options.global_search !== true) return;
+    // Quiz safe mode: no search button and no Ctrl/Cmd+K modal on a quiz page.
+    if (options.global_search !== true || quizSafeModeActive()) {
+        removeGlobalSearch();
+        return;
+    }
     ensureGlobalSearchButton();
     ensureGlobalSearchShortcut();
     gsSchedulePrewarm();
@@ -11042,6 +13342,8 @@ function ensureGlobalSearchShortcut() {
 function onGlobalSearchShortcut(e) {
     // Ctrl/Cmd+K toggles the modal.
     if (!(e.ctrlKey || e.metaKey) || !(e.key === "k" || e.key === "K")) return;
+    // Quiz safe mode: keep the key for Canvas/browser on quiz pages.
+    if (quizSafeModeActive()) return;
 
     // Not on quiz pages. Read the URL live: current_page can be stale after
     // Canvas' client-side navigation.
@@ -11147,7 +13449,17 @@ function openGlobalSearchModal() {
     requestAnimationFrame(() => input.focus());
     ensureGlobalSearchIndex();
     gsUpdateStatus(true);
-    resultsEl.innerHTML = `<div class="canvasrefined-gs-hint">${getMsg("search_hint", "Start typing to search your modules and assignments.\n@coursename (like @chemistry chapter 5 test) to search a specific course or its homepage\n@grades to open a course's grades page\n@home to jump to your dashboard")}</div>`;
+    resultsEl.innerHTML = globalSearchHintHtml();
+}
+
+// The idle hint. "@mail" is a plain feature, so it is always listed - and once the person half's
+// experiment is on, that one line mentions both in a single sentence.
+function globalSearchHintHtml() {
+    const base = getMsg("search_hint", "Start typing to search your modules and assignments.\n@coursename (like @chemistry chapter 5 test) to search a specific course or its homepage\n@grades to open a course's grades page\n@home to jump to your dashboard");
+    const mail = options.gs_mail_people === true
+        ? getMsg("search_hint_mail_people", "@mail to open your inbox or @mail name to send an email")
+        : getMsg("search_hint_mail", "@mail to open your inbox");
+    return `<div class="canvasrefined-gs-hint">${escapeGlobalSearchHtml(base + "\n" + mail)}</div>`;
 }
 
 function closeGlobalSearchModal() {
@@ -11159,7 +13471,34 @@ function closeGlobalSearchModal() {
 
 function openGlobalSearchResult(item, newTab) {
     if (!item || !item.url) return;
-    if (newTab) {
+    if (item.kind === "person" && item.person) {
+        // "Quick compose": open the compose over this page instead of going to the inbox.
+        if (!newTab && options.gs_mail_quick_compose === true) {
+            try {
+                if (typeof window.__crMailQuickCompose === "function"
+                    && window.__crMailQuickCompose(item.person, item.contextCode)) {
+                    gsClearMailRecipient();
+                    closeGlobalSearchModal();
+                    return;
+                }
+            } catch (_) { /* fall through to the inbox route */ }
+        }
+        // Already on the inbox: the mail UI composes in place, no navigation needed.
+        try {
+            if (!newTab && /^\/conversations(?:\/|$)/.test(location.pathname)
+                && typeof window.__crMailComposeTo === "function"
+                && window.__crMailComposeTo(item.person, item.contextCode)) {
+                gsClearMailRecipient();
+                closeGlobalSearchModal();
+                return;
+            }
+        } catch (_) { /* fall through to the navigation */ }
+        // Only when we are actually navigating: the recipient travels through storage and the
+        // compose opens on arrival. Queueing it for the in-place paths left a handoff behind,
+        // which opened a second compose the next time the inbox mounted.
+        gsQueueMailRecipient(item.person, item.contextCode);
+    }
+    if (newTab || options.open_in_new_tabs === true) {
         window.open(item.url, "_blank", "noopener");
         const input = document.getElementById("canvasrefined-gs-input");
         if (input) input.focus();
@@ -11322,6 +13661,8 @@ function gsKindLabel(kind) {
     if (kind === "module") return getMsg("search_type_module", "Module");
     if (kind === "grades") return getMsg("search_type_grades", "Grades");
     if (kind === "home") return getMsg("search_type_home", "Home");
+    if (kind === "person") return getMsg("search_type_person", "Person");
+    if (kind === "inbox") return getMsg("search_type_inbox", "Inbox");
     return prettyModuleItemType(kind);
 }
 
@@ -11913,6 +14254,203 @@ function bindGlobalSearchRows(resultsEl, top) {
     });
 }
 
+/*
+"@mail" in the global search.
+
+`@mail` alone lists the inbox and is a plain feature, always on. `@mail <name>` searches the
+people you are allowed to message - that half is the experiment (`gs_mail_people`), because it
+needs Canvas Mail Refined to compose. Picking a person opens the compose with them in the To
+field, preferring the first course you share with them over a direct message; with the
+"quick compose" option the dialog opens over the page you are on instead of the inbox.
+
+Canvas only returns *people* from a recipient search when a context (course) is given - a bare
+search answers with courses and sections - so the course the user is on is searched first and
+the rest of their active courses are searched in parallel. Results are cached per term for a
+minute: every keystroke re-runs this.
+*/
+const GS_MAIL_PENDING_KEY = "cr_mail_pending_recipient";
+const GS_MAIL_CACHE_MS = 60000;
+const GS_MAIL_MAX_CONTEXTS = 8;
+
+// { term } when the query is the @mail shortcut, else null. The person half is gated at the
+// call site so a bare "@mail" keeps working with the experiment off.
+function gsMailQuery(query) {
+    const match = String(query || "").match(/^@mail(?:\s+([\s\S]*))?$/i);
+    if (!match) return null;
+    return { term: (match[1] || "").trim() };
+}
+
+let gsPeopleContexts = null;
+let gsPeopleContextsPromise = null;
+const gsPeopleCourseNames = new Map();   // course id -> name, for the result rows
+
+// Course codes to search people in, current course first.
+function gsPeopleCourseCodes() {
+    if (gsPeopleContexts) return Promise.resolve(gsPeopleContexts);
+    if (gsPeopleContextsPromise) return gsPeopleContextsPromise;
+    gsPeopleContextsPromise = (async () => {
+        const codes = [];
+        const currentId = getCurrentCourseId();
+        if (currentId != null) codes.push("course_" + currentId);
+        const currentName = courseNameForPeopleSearch(currentId);
+        if (currentName) gsPeopleCourseNames.set(String(currentId), currentName);
+        try {
+            const res = await pageFetch(`${domain}/api/v1/courses?enrollment_state=active&per_page=100`, {
+                headers: { accept: "application/json" },
+            });
+            if (res.ok) {
+                const list = await res.json();
+                (Array.isArray(list) ? list : []).forEach((course) => {
+                    if (!course || !course.id) return;
+                    if (course.name) gsPeopleCourseNames.set(String(course.id), course.name);
+                    const code = "course_" + course.id;
+                    if (!codes.includes(code)) codes.push(code);
+                });
+            }
+        } catch (_) {
+            // Keep whatever we have: the current course alone still finds its people.
+        }
+        gsPeopleContexts = codes;
+        return codes;
+    })();
+    return gsPeopleContextsPromise;
+}
+
+const gsPeopleCache = new Map();
+
+// People matching `term` who can be messaged: [{ id, name, avatar_url, pronouns, courses }].
+async function gsSearchPeople(term) {
+    const key = String(term || "").toLowerCase();
+    if (!key) return [];
+    const cached = gsPeopleCache.get(key);
+    if (cached && Date.now() - cached.at < GS_MAIL_CACHE_MS) return cached.rows;
+
+    const codes = (await gsPeopleCourseCodes()).slice(0, GS_MAIL_MAX_CONTEXTS);
+    const lists = await Promise.all(codes.map(async (code) => {
+        const params = new URLSearchParams({ search: term, per_page: "20", context: code });
+        params.append("permissions[]", "send_messages");
+        try {
+            const res = await pageFetch(`${domain}/api/v1/search/recipients?${params.toString()}`, {
+                headers: { accept: "application/json" },
+            });
+            if (!res.ok) return [];
+            const data = await res.json();
+            return Array.isArray(data) ? data : [];
+        } catch (_) {
+            return [];
+        }
+    }));
+
+    // Merge by user id: the same person turns up once per shared course.
+    const currentCourse = String(getCurrentCourseId() ?? "");
+    const byId = new Map();
+    lists.forEach((list) => {
+        list.forEach((entry) => {
+            if (!entry) return;
+            const id = entry.id;
+            const name = entry.full_name || entry.name;
+            if (id === undefined || id === null || !name) return;
+            // Context hits (course_/section_/group_) are not people.
+            if (typeof id === "string" && /^(course|section|group)_/.test(id)) return;
+            const courseIds = Object.keys(entry.common_courses || {});
+            const courses = courseIds.map(cid => courseNameForPeopleSearch(cid)).filter(Boolean);
+            const existing = byId.get(String(id));
+            if (existing) {
+                existing.courses.push(...courses);
+                existing.courseIds.push(...courseIds);
+            } else byId.set(String(id), {
+                id,
+                name,
+                avatar_url: entry.avatar_url || "",
+                pronouns: entry.pronouns || "",
+                courses: [...courses],
+                courseIds: [...courseIds],
+            });
+        });
+    });
+    const rows = [...byId.values()].map(person => {
+        const courseIds = [...new Set(person.courseIds)];
+        // "First course" means the course the user is in when it is one of them, otherwise the
+        // first one Canvas listed for that person.
+        const ordered = currentCourse && courseIds.includes(currentCourse)
+            ? [currentCourse, ...courseIds.filter(cid => cid !== currentCourse)]
+            : courseIds;
+        return { ...person, courseIds: ordered, courses: [...new Set(person.courses)] };
+    });
+    rows.sort((a, b) => a.name.localeCompare(b.name));
+    gsPeopleCache.set(key, { at: Date.now(), rows });
+    return rows;
+}
+
+// Course name for a course id: the fetched list first, then the search index when warm.
+function courseNameForPeopleSearch(courseId) {
+    if (courseId === null || courseId === undefined) return "";
+    const key = String(courseId);
+    if (gsPeopleCourseNames.has(key)) return gsPeopleCourseNames.get(key);
+    const entry = gsEntries.find(item => item.kind === "course" && String(item.courseId) === key);
+    if (entry && entry.title) return entry.title;
+    const fromCache = gsCache && gsCache.courses && gsCache.courses[key];
+    return (fromCache && fromCache.n) || "";
+}
+
+// The rows shown for "@mail ...": the inbox shortcut, or the people the term matches.
+function gsMailRowsHtml(rows) {
+    return rows.map((item, i) => globalSearchRowHtml(item, i)).join("");
+}
+
+function gsMailInboxRow() {
+    return [{
+        kind: "inbox",
+        cls: "inbox",
+        type: gsKindLabel("inbox"),
+        title: getMsg("gs_mail_inbox", "Inbox"),
+        course: options.gs_mail_people === true
+            ? getMsg("gs_mail_inbox_hint", "Type a name after @mail to message someone")
+            : getMsg("gs_mail_inbox_hint_plain", "Open your Canvas inbox"),
+        url: `${domain}/conversations`,
+    }];
+}
+
+function gsPersonRow(person) {
+    const firstCourseId = (person.courseIds || [])[0];
+    return {
+        kind: "person",
+        cls: "person",
+        type: gsKindLabel("person"),
+        title: person.name,
+        course: person.courses.slice(0, 2).join(" · "),
+        person,
+        // The message goes out as a course message for the first course the person is in rather
+        // than a bare direct message; the compose shows (and can change) that course.
+        contextCode: firstCourseId ? "course_" + firstCourseId : "",
+        // Unique per person (row identity is the URL) and a working deep link on its own.
+        url: `${domain}/conversations?recipient=${encodeURIComponent(person.id)}`,
+    };
+}
+
+// Drop a queued handoff (used when the compose opened in place and nothing needs to travel).
+function gsClearMailRecipient() {
+    try { chrome.storage.local.remove(GS_MAIL_PENDING_KEY); } catch (_) { /* context gone */ }
+}
+
+// Hand a person (and the course to send from) to the mail UI, which opens its compose with
+// them in the To field.
+function gsQueueMailRecipient(person, contextCode) {
+    if (!person || person.id === undefined || person.id === null) return;
+    try {
+        chrome.storage.local.set({
+            [GS_MAIL_PENDING_KEY]: {
+                id: person.id,
+                name: person.name || String(person.id),
+                avatar_url: person.avatar_url || "",
+                pronouns: person.pronouns || "",
+                contextCode: contextCode || "",
+                at: Date.now(),
+            },
+        });
+    } catch (_) { /* extension context gone */ }
+}
+
 // Never awaits the network: searches whatever the live index holds right now (the
 // persisted cache on a warm load, partially-filled during a cold build) so results
 // appear as courses land instead of after the whole index is ready.
@@ -11922,7 +14460,7 @@ async function runGlobalSearch(query, resultsEl) {
     const indexing = gsIsIndexing();
 
     if (!query) {
-        resultsEl.innerHTML = `<div class="canvasrefined-gs-hint">${getMsg("search_hint", "Start typing to search your modules and assignments.\n@coursename (like @chemistry chapter 5 test) to search a specific course or its homepage\n@grades to open a course's grades page\n@home to jump to your dashboard")}</div>`;
+        resultsEl.innerHTML = globalSearchHintHtml();
         return [];
     }
 
@@ -11941,6 +14479,44 @@ async function runGlobalSearch(query, resultsEl) {
         resultsEl.innerHTML = homeRows.map((item, i) => globalSearchRowHtml(item, i)).join("");
         bindGlobalSearchRows(resultsEl, homeRows);
         return homeRows;
+    }
+
+    // "@mail" / "@mail name": the inbox (always), or people you can message (experiment).
+    const mailQuery = gsMailQuery(query);
+    if (mailQuery) {
+        if (!mailQuery.term) {
+            const inboxRows = gsMailInboxRow();
+            resultsEl.innerHTML = gsMailRowsHtml(inboxRows);
+            bindGlobalSearchRows(resultsEl, inboxRows);
+            return inboxRows;
+        }
+        if (options.gs_mail_people !== true) {
+            resultsEl.innerHTML = `<div class="canvasrefined-gs-hint">${getMsg("gs_mail_people_off", "Searching people with @mail is an experiment. Turn it on in the popup's Experiments tab, or type @mail on its own to open your inbox.")}</div>`;
+            return [];
+        }
+        // The compose this ends in is the mail revamp's, so without it there is nothing to do.
+        if (options.canvas_mail !== true) {
+            resultsEl.innerHTML = `<div class="canvasrefined-gs-hint">${getMsg("gs_mail_needs_mail_hint", "Messaging someone with @mail needs Canvas Mail Refined. Turn it on in the popup's Experiments tab.")}</div>`;
+            return [];
+        }
+        // One letter matches half the school and costs a request per course; ask for more.
+        if (mailQuery.term.length < 2) {
+            resultsEl.innerHTML = `<div class="canvasrefined-gs-hint">${getMsg("gs_mail_keep_typing", "Keep typing a name after @mail to search people.")}</div>`;
+            return [];
+        }
+        resultsEl.innerHTML = `<div class="canvasrefined-gs-loading">${getMsg("gs_mail_searching", "Searching for people…")}</div>`;
+        const people = await gsSearchPeople(mailQuery.term);
+        // The modal can be closed, or the query changed, while the request was out.
+        const live = document.getElementById("canvasrefined-gs-input");
+        if (!live || live.value.trim() !== query) return [];
+        if (!people.length) {
+            resultsEl.innerHTML = `<div class="canvasrefined-gs-hint">${getMsg("gs_mail_no_people", "Nobody you can message matches \"{{QUERY}}\".").replace("{{QUERY}}", escapeGlobalSearchHtml(mailQuery.term))}</div>`;
+            return [];
+        }
+        const personRows = people.map(gsPersonRow);
+        resultsEl.innerHTML = gsMailRowsHtml(personRows);
+        bindGlobalSearchRows(resultsEl, personRows);
+        return personRows;
     }
     if (!index.length) {
         resultsEl.innerHTML = indexing
@@ -12156,7 +14732,7 @@ function combineAssignments(data) {
         deduped.reverse();
         combined = deduped;
     }
-    return combined.sort((a, b) => new Date(a.plannable_date).getTime() - new Date(b.plannable_date).getTime());
+    return combined.sort((a, b) => plannerItemTime(a) - plannerItemTime(b));
 }
 
 function cleanCustomAssignments() {
@@ -12180,13 +14756,40 @@ function cleanCustomAssignments() {
     });
 }
 
-function getGrades() {
-    if (options.gpa_calc === true || options.dashboard_grades === true) {
-        grades = getData(`${domain}/api/v1/courses?${/*enrollment_state=active&*/""}include[]=concluded&include[]=total_scores&include[]=computed_current_score&include[]=current_grading_period_scores&per_page=100`);
-        if (options.gpa_calc === true) {
-            grades.then(() => setupGPACalc()).catch(() => {});
+// Drop the cached response; the next insertGrades()/GPA render refetches.
+function invalidateGrades() {
+    gradesStale = true;
+}
+
+function gradesAreUsable() {
+    return grades !== null && !gradesStale && (Date.now() - gradesFetchedAt) < GRADES_MAX_AGE_MS;
+}
+
+function getGrades(force = false) {
+    if (options.gpa_calc !== true && options.dashboard_grades !== true) return grades;
+    if (!force && gradesAreUsable()) return grades;
+
+    gradesFetchedAt = Date.now();
+    gradesStale = false;
+    // include[]=enrollments carries the caller's own role per course (student / TA /
+    // teacher), which the assignment page uses to decide whether to keep its sidebar.
+    const request = getData(`${domain}/api/v1/courses?${/*enrollment_state=active&*/""}include[]=concluded&include[]=total_scores&include[]=computed_current_score&include[]=current_grading_period_scores&include[]=enrollments&per_page=100`);
+    grades = request;
+    // Refresh the sidebar decision once the roles are known: on an assignment page this
+    // is what restores the grading column for a TA.
+    request.then((courses) => { if (absorbCourseRoles(courses)) applyHideAssignmentSidebar(); }, () => {});
+    // Never keep a failure cached: an expired session would otherwise leave the badges
+    // blank for the whole session.
+    request.catch(() => {
+        if (grades === request) {
+            grades = null;
+            gradesStale = true;
         }
+    });
+    if (options.gpa_calc === true) {
+        request.then(() => setupGPACalc()).catch(() => {});
     }
+    return request;
 }
 
 function getColors() {
@@ -12207,10 +14810,14 @@ function getColors() {
 }
 
 function changeFavicon() {
-    if (options.tab_icons !== true) return;
+    // Quiz safe mode: the exam tab keeps Canvas' own icon.
+    if (options.tab_icons !== true || quizSafeModeActive()) return;
     let match = current_page.match(/courses\/(?<id>\d*)/);
     if (match && match.groups.id && options.custom_cards_3[match.groups.id]?.color) {
-        document.querySelector('link[rel="icon"').href = `data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" fill="white" width="128px" height="128px" viewBox="-192 -192 2304.00 2304.00" stroke="white"><g stroke-width="0"><rect x="-192" y="-192" width="2304.00" height="2304.00" rx="0" fill="${options.custom_cards_3[match.groups.id].color.replace("#", "%23")}" strokewidth="0"/></g><g stroke-linecap="round" stroke-linejoin="round"/><g> <path d="M958.568 277.97C1100.42 277.97 1216.48 171.94 1233.67 34.3881 1146.27 12.8955 1054.57 0 958.568 0 864.001 0 770.867 12.8955 683.464 34.3881 700.658 171.94 816.718 277.97 958.568 277.97ZM35.8207 682.031C173.373 699.225 279.403 815.285 279.403 957.136 279.403 1098.99 173.373 1215.05 35.8207 1232.24 12.8953 1144.84 1.43262 1051.7 1.43262 957.136 1.43262 862.569 12.8953 769.434 35.8207 682.031ZM528.713 957.142C528.713 1005.41 489.581 1044.55 441.31 1044.55 393.038 1044.55 353.907 1005.41 353.907 957.142 353.907 908.871 393.038 869.74 441.31 869.74 489.581 869.74 528.713 908.871 528.713 957.142ZM1642.03 957.136C1642.03 1098.99 1748.06 1215.05 1885.61 1232.24 1908.54 1144.84 1920 1051.7 1920 957.136 1920 862.569 1908.54 769.434 1885.61 682.031 1748.06 699.225 1642.03 815.285 1642.03 957.136ZM1567.51 957.142C1567.51 1005.41 1528.38 1044.55 1480.11 1044.55 1431.84 1044.55 1392.71 1005.41 1392.71 957.142 1392.71 908.871 1431.84 869.74 1480.11 869.74 1528.38 869.74 1567.51 908.871 1567.51 957.142ZM958.568 1640.6C816.718 1640.6 700.658 1746.63 683.464 1884.18 770.867 1907.11 864.001 1918.57 958.568 1918.57 1053.14 1918.57 1146.27 1907.11 1233.67 1884.18 1216.48 1746.63 1100.42 1640.6 958.568 1640.6ZM1045.98 1480.11C1045.98 1528.38 1006.85 1567.51 958.575 1567.51 910.304 1567.51 871.172 1528.38 871.172 1480.11 871.172 1431.84 910.304 1392.71 958.575 1392.71 1006.85 1392.71 1045.98 1431.84 1045.98 1480.11ZM1045.98 439.877C1045.98 488.148 1006.85 527.28 958.575 527.28 910.304 527.28 871.172 488.148 871.172 439.877 871.172 391.606 910.304 352.474 958.575 352.474 1006.85 352.474 1045.98 391.606 1045.98 439.877ZM1441.44 1439.99C1341.15 1540.29 1333.98 1697.91 1418.52 1806.8 1579 1712.23 1713.68 1577.55 1806.82 1418.5 1699.35 1332.53 1541.74 1339.7 1441.44 1439.99ZM1414.21 1325.37C1414.21 1373.64 1375.08 1412.77 1326.8 1412.77 1278.53 1412.77 1239.4 1373.64 1239.4 1325.37 1239.4 1277.1 1278.53 1237.97 1326.8 1237.97 1375.08 1237.97 1414.21 1277.1 1414.21 1325.37ZM478.577 477.145C578.875 376.846 586.039 219.234 501.502 110.339 341.024 204.906 206.338 339.592 113.203 498.637 220.666 584.607 378.278 576.01 478.577 477.145ZM679.155 590.32C679.155 638.591 640.024 677.723 591.752 677.723 543.481 677.723 504.349 638.591 504.349 590.32 504.349 542.048 543.481 502.917 591.752 502.917 640.024 502.917 679.155 542.048 679.155 590.32ZM1440 475.712C1540.3 576.01 1697.91 583.174 1806.8 498.637 1712.24 338.159 1577.55 203.473 1418.51 110.339 1332.54 217.801 1341.13 375.413 1440 475.712ZM1414.21 590.32C1414.21 638.591 1375.08 677.723 1326.8 677.723 1278.53 677.723 1239.4 638.591 1239.4 590.32 1239.4 542.048 1278.53 502.917 1326.8 502.917 1375.08 502.917 1414.21 542.048 1414.21 590.32ZM477.145 1438.58C376.846 1338.28 219.234 1331.12 110.339 1415.65 204.906 1576.13 339.593 1710.82 498.637 1805.39 584.607 1696.49 577.443 1538.88 477.145 1438.58ZM679.155 1325.37C679.155 1373.64 640.024 1412.77 591.752 1412.77 543.481 1412.77 504.349 1373.64 504.349 1325.37 504.349 1277.1 543.481 1237.97 591.752 1237.97 640.024 1237.97 679.155 1277.1 679.155 1325.37Z"/></g></svg>`;
+        // The selector used to be missing its closing bracket, which made querySelector throw
+        // a SyntaxError on every page with a course colour set.
+        const icon = document.querySelector('link[rel="icon"]');
+        if (icon) icon.href = `data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" fill="white" width="128px" height="128px" viewBox="-192 -192 2304.00 2304.00" stroke="white"><g stroke-width="0"><rect x="-192" y="-192" width="2304.00" height="2304.00" rx="0" fill="${options.custom_cards_3[match.groups.id].color.replace("#", "%23")}" strokewidth="0"/></g><g stroke-linecap="round" stroke-linejoin="round"/><g> <path d="M958.568 277.97C1100.42 277.97 1216.48 171.94 1233.67 34.3881 1146.27 12.8955 1054.57 0 958.568 0 864.001 0 770.867 12.8955 683.464 34.3881 700.658 171.94 816.718 277.97 958.568 277.97ZM35.8207 682.031C173.373 699.225 279.403 815.285 279.403 957.136 279.403 1098.99 173.373 1215.05 35.8207 1232.24 12.8953 1144.84 1.43262 1051.7 1.43262 957.136 1.43262 862.569 12.8953 769.434 35.8207 682.031ZM528.713 957.142C528.713 1005.41 489.581 1044.55 441.31 1044.55 393.038 1044.55 353.907 1005.41 353.907 957.142 353.907 908.871 393.038 869.74 441.31 869.74 489.581 869.74 528.713 908.871 528.713 957.142ZM1642.03 957.136C1642.03 1098.99 1748.06 1215.05 1885.61 1232.24 1908.54 1144.84 1920 1051.7 1920 957.136 1920 862.569 1908.54 769.434 1885.61 682.031 1748.06 699.225 1642.03 815.285 1642.03 957.136ZM1567.51 957.142C1567.51 1005.41 1528.38 1044.55 1480.11 1044.55 1431.84 1044.55 1392.71 1005.41 1392.71 957.142 1392.71 908.871 1431.84 869.74 1480.11 869.74 1528.38 869.74 1567.51 908.871 1567.51 957.142ZM958.568 1640.6C816.718 1640.6 700.658 1746.63 683.464 1884.18 770.867 1907.11 864.001 1918.57 958.568 1918.57 1053.14 1918.57 1146.27 1907.11 1233.67 1884.18 1216.48 1746.63 1100.42 1640.6 958.568 1640.6ZM1045.98 1480.11C1045.98 1528.38 1006.85 1567.51 958.575 1567.51 910.304 1567.51 871.172 1528.38 871.172 1480.11 871.172 1431.84 910.304 1392.71 958.575 1392.71 1006.85 1392.71 1045.98 1431.84 1045.98 1480.11ZM1045.98 439.877C1045.98 488.148 1006.85 527.28 958.575 527.28 910.304 527.28 871.172 488.148 871.172 439.877 871.172 391.606 910.304 352.474 958.575 352.474 1006.85 352.474 1045.98 391.606 1045.98 439.877ZM1441.44 1439.99C1341.15 1540.29 1333.98 1697.91 1418.52 1806.8 1579 1712.23 1713.68 1577.55 1806.82 1418.5 1699.35 1332.53 1541.74 1339.7 1441.44 1439.99ZM1414.21 1325.37C1414.21 1373.64 1375.08 1412.77 1326.8 1412.77 1278.53 1412.77 1239.4 1373.64 1239.4 1325.37 1239.4 1277.1 1278.53 1237.97 1326.8 1237.97 1375.08 1237.97 1414.21 1277.1 1414.21 1325.37ZM478.577 477.145C578.875 376.846 586.039 219.234 501.502 110.339 341.024 204.906 206.338 339.592 113.203 498.637 220.666 584.607 378.278 576.01 478.577 477.145ZM679.155 590.32C679.155 638.591 640.024 677.723 591.752 677.723 543.481 677.723 504.349 638.591 504.349 590.32 504.349 542.048 543.481 502.917 591.752 502.917 640.024 502.917 679.155 542.048 679.155 590.32ZM1440 475.712C1540.3 576.01 1697.91 583.174 1806.8 498.637 1712.24 338.159 1577.55 203.473 1418.51 110.339 1332.54 217.801 1341.13 375.413 1440 475.712ZM1414.21 590.32C1414.21 638.591 1375.08 677.723 1326.8 677.723 1278.53 677.723 1239.4 638.591 1239.4 590.32 1239.4 542.048 1278.53 502.917 1326.8 502.917 1375.08 502.917 1414.21 542.048 1414.21 590.32ZM477.145 1438.58C376.846 1338.28 219.234 1331.12 110.339 1415.65 204.906 1576.13 339.593 1710.82 498.637 1805.39 584.607 1696.49 577.443 1538.88 477.145 1438.58ZM679.155 1325.37C679.155 1373.64 640.024 1412.77 591.752 1412.77 543.481 1412.77 504.349 1373.64 504.349 1325.37 504.349 1277.1 543.481 1237.97 591.752 1237.97 640.024 1237.97 679.155 1277.1 679.155 1325.37Z"/></g></svg>`;
     }
 }
 
@@ -12447,7 +15054,7 @@ async function fetchPlannerItemsSince(startDate) {
 function mergePlannerItems(cached, fetched, windowStartMs) {
     const byKey = new Map();
     for (const item of cached) {
-        const due = new Date(item.plannable_date).getTime();
+        const due = plannerItemTime(item);
         if (due >= windowStartMs) continue; // superseded by the fresh fetch
         byKey.set(plannerItemKey(item), item);
     }
@@ -12462,11 +15069,11 @@ function sortAndTrimPlannerItems(items) {
     // Last occurrence per key wins: Canvas returns items oldest-first.
     const byKey = new Map();
     for (const item of items) {
-        if (new Date(item.plannable_date).getTime() < cutoff) continue;
+        if (plannerItemTime(item) < cutoff) continue;
         byKey.set(plannerItemKey(item), item);
     }
     const trimmed = [...byKey.values()];
-    trimmed.sort((a, b) => new Date(a.plannable_date) - new Date(b.plannable_date));
+    trimmed.sort((a, b) => plannerItemTime(a) - plannerItemTime(b));
     return trimmed;
 }
 
@@ -12631,27 +15238,29 @@ const GA_ZONE_COLORS = (() => {
 const GA_OPEN_KEY = "grade_analytics_open";
 
 async function getGradeAnalyticsOpenState() {
-    const result = await chrome.storage.local.get(GA_OPEN_KEY);
+    const result = await Sync.read(GA_OPEN_KEY);
     return result[GA_OPEN_KEY] ?? true;
 }
 
 function setGradeAnalyticsOpenState(open) {
-    chrome.storage.local.set({ [GA_OPEN_KEY]: open });
+    Sync.write({ [GA_OPEN_KEY]: open });
 }
 
 const GA_FIT_Y_KEY = "grade_analytics_fit_y";
 
 async function getGradeAnalyticsFitY() {
-    const result = await chrome.storage.local.get(GA_FIT_Y_KEY);
-    return result[GA_FIT_Y_KEY] ?? false;
+    const result = await Sync.read(GA_FIT_Y_KEY);
+    // On by default: the line chart scales to the data until the user turns it off.
+    return result[GA_FIT_Y_KEY] ?? true;
 }
 
 function setGradeAnalyticsFitY(fit) {
-    chrome.storage.local.set({ [GA_FIT_Y_KEY]: fit });
+    Sync.write({ [GA_FIT_Y_KEY]: fit });
 }
 
 // Final-grade calculator settings per course: { weight, target, show }. The needed
-// score is always recomputed, never stored.
+// score is always recomputed, never stored. These are values the student typed in, so
+// they live in storage.sync (one tiny item per course) instead of storage.local.
 const GA_CALC_PREFIX = "grade_analytics_final_";
 
 function gaCalcStorageKey(courseId) {
@@ -12662,7 +15271,7 @@ async function getGaCalcSettings(courseId) {
     const empty = { weight: null, target: null, show: false };
     if (courseId == null) return empty;
     const key = gaCalcStorageKey(courseId);
-    const result = await chrome.storage.local.get(key);
+    const result = await Sync.read(key);
     const v = result[key];
     return v && typeof v === "object" ? v : empty;
 }
@@ -12670,18 +15279,21 @@ async function getGaCalcSettings(courseId) {
 function saveGaCalcSettings() {
     const courseId = getCurrentCourseId();
     if (courseId == null || !gaCalc) return;
-    chrome.storage.local.set({ [gaCalcStorageKey(courseId)]: gaCalc });
+    // Settings loaded for one course must never be persisted under another course's key.
+    if (gaCalcCourseId != null && String(gaCalcCourseId) !== String(courseId)) return;
+    Sync.write({ [gaCalcStorageKey(courseId)]: gaCalc });
 }
 
 let gaObserver = null;
 let gaOpen = false;          // panel open on this page view
-let gaFitY = false;         // scale the line chart Y axis to fit the data
+let gaFitY = true;          // scale the line chart Y axis to fit the data
 let gaImagineIf = false;    // per page view only
 let gaScenario = null;      // imagine-if working copy of groups + assignments
 let gaIfCounter = 0;         // unique ids for user-added groups/assignments
 let gaOriginalFinalHtml = null; // Total row's original grade span innerHTML, for restore
 let gaTab = "overview";     // active panel tab: "overview" | "calc" | "heatmap"
 let gaCalc = null;           // final-grade calculator settings for this course
+let gaCalcCourseId = null;   // the course those settings belong to
 let gaCourseId = null;       // course whose data is cached
 let gaData = null;           // computed data for the current course
 let gaLoading = false;
@@ -12693,16 +15305,50 @@ function gradeAnalyticsActive() {
 
 // Data is read from the #grades_summary table the page already rendered: instant
 // even for huge courses, and always matching what the user sees.
-function gaWaitForGradesTable(timeoutMs = 15000) {
+//
+// The catch: Canvas swaps the page content *after* the URL changes, so for a moment after an
+// SPA navigation the previous course's table is still attached. Reading it then filed one
+// course's assignments under the next course's id (grade analytics and the Imagine-If table
+// showed the wrong course's grades until a reload). The outgoing table is remembered here so
+// the wait can tell "not drawn yet" from "the course we just left".
+let gaStaleTable = null;
+let gaStaleTableSig = "";
+
+// Row identity of a grades table: row count plus the row ids Canvas gives each submission.
+function gaGradesTableSig(table) {
+    if (!table) return "";
+    const rows = table.querySelectorAll("tr.student_assignment");
+    return rows.length + ":" + Array.from(rows, tr => tr.id || "").join(",");
+}
+
+function gaRememberStaleTable() {
+    const table = document.querySelector("#grades_summary");
+    if (!table) return;
+    gaStaleTable = table;
+    gaStaleTableSig = gaGradesTableSig(table);
+}
+
+// courseId: the course the caller is loading. The wait rejects a table that still belongs to
+// the course we navigated away from, and gives up as soon as the URL moves on.
+function gaWaitForGradesTable(courseId, timeoutMs = 15000) {
     return new Promise((resolve, reject) => {
         const ready = () => {
             const table = document.querySelector("#grades_summary");
-            return table && table.querySelector("tr.student_assignment") ? table : null;
+            if (!table || !table.querySelector("tr.student_assignment")) return null;
+            // Still the outgoing course's table, and Canvas has not replaced its rows yet.
+            if (table === gaStaleTable && gaGradesTableSig(table) === gaStaleTableSig) return null;
+            return table;
         };
         const found = ready();
         if (found) { resolve(found); return; }
         const started = Date.now();
         const timer = setInterval(() => {
+            // Navigated away while waiting: stop, and let the new course's own load run.
+            if (courseId != null && getCurrentCourseId() !== courseId) {
+                clearInterval(timer);
+                resolve(null);
+                return;
+            }
             const table = ready();
             if (table) { clearInterval(timer); resolve(table); }
             else if (Date.now() - started > timeoutMs) {
@@ -12713,18 +15359,55 @@ function gaWaitForGradesTable(timeoutMs = 15000) {
     });
 }
 
+/*
+Canvas draws the grades table in pieces: the assignment rows first, then each group's total
+row, then the Total. Parsing the first snapshot therefore produced a points-only grade with no
+group weights (91.03% where Canvas says 90.96%), and if no further DOM change woke the panel
+it stayed that number for the rest of the visit. Wait for the table to stop changing instead of
+trusting whichever snapshot happens to be ready.
+*/
+function gaWaitForStableGradesTable(courseId, timeoutMs = 4000) {
+    return new Promise((resolve) => {
+        const started = Date.now();
+        let last = gaGradesTableSig(document.querySelector("#grades_summary"));
+        let agree = 0;
+        const tick = () => {
+            if (courseId != null && getCurrentCourseId() !== courseId) { resolve(null); return; }
+            const table = document.querySelector("#grades_summary");
+            const sig = gaGradesTableSig(table);
+            // Two polls with the same rows (the Total row is part of the signature) = settled.
+            if (table && sig === last && table.querySelector("tr.student_assignment")) agree++;
+            else { agree = 0; last = sig; }
+            if (agree >= 2) { resolve(table); return; }
+            if (Date.now() - started > timeoutMs) { resolve(table); return; }
+            setTimeout(tick, 250);
+        };
+        setTimeout(tick, 250);
+    });
+}
+
 function watchGradeAnalytics() {
     if (!gradeAnalyticsActive()) {
         removeGradeAnalyticsPanel();
         if (gaObserver) { gaObserver.disconnect(); gaObserver = null; }
+        // The snapshot belongs to the grades page we are leaving: keeping it made the next
+        // visit (another course, or the same one later) render stale numbers.
+        gaData = null;
+        gaCourseId = null;
+        gaCalc = null;
+        gaScenario = null;
         return;
     }
-    // SPA navigation to another course: drop the previous course's data.
+    // SPA navigation to another course: drop the previous course's data. Canvas has not
+    // swapped the content yet, so the table in the DOM right now is the one we are leaving -
+    // remember it, or the loader below reads it and files it under the new course.
     const courseId = getCurrentCourseId();
     if (gaCourseId !== null && gaCourseId !== courseId) {
+        gaRememberStaleTable();
         gaData = null;
         gaCourseId = null;
         gaCalc = null; // per-course final-calculator settings
+        gaScenario = null; // the Imagine-If working copy belongs to the course it came from
         removeGradeAnalyticsPanel();
     }
     if (!gaObserver) {
@@ -12735,9 +15418,13 @@ function watchGradeAnalytics() {
     scheduleGradeAnalyticsSync();
     // Restore the stored open/Y-axis/calculator state, then place the panel.
     Promise.all([getGradeAnalyticsOpenState(), getGradeAnalyticsFitY(), getGaCalcSettings(courseId)]).then(([open, fit, calc]) => {
+        // The storage read can finish after the user has already moved on; applying it then
+        // painted (and later saved) one course's calculator settings into another course.
+        if (getCurrentCourseId() !== courseId) return;
         gaOpen = open;
         gaFitY = fit;
         gaCalc = calc;
+        gaCalcCourseId = courseId;
         const panel = ensureGradeAnalyticsPanel();
         if (panel) applyGaCalcState(panel);
         if (gaOpen && gaData) renderGradeAnalytics();
@@ -12763,6 +15450,15 @@ function syncGradeAnalyticsUI() {
         gaRenderImagineIf();
         gaApplyImagineTotal();
     }
+    // The table grew (or was redrawn) since we parsed it - a partial first pass must not be
+    // what the panel reports. Imagine-If rewrites the table itself, so never re-derive then.
+    if (!gaImagineIf && !gaLoading && gaData && gaData.sig && gaCourseId === getCurrentCourseId()) {
+        const table = document.querySelector("#grades_summary");
+        if (table && gaGradesTableSig(table) !== gaData.sig) {
+            loadGradeAnalytics();
+            return;
+        }
+    }
     // A 0-width canvas means "never drawn" (panel was hidden or unsized), so
     // redraw now that layout is real.
     if (gaOpen && gaData) {
@@ -12779,6 +15475,8 @@ function removeGradeAnalyticsPanel() {
     if (gaChartObserver) { gaChartObserver.disconnect(); gaChartObserver = null; }
     gaClearImagineUI();
     gaRestoreImagineTotal();
+    // The open Imagine-If scenario belongs to the table it was built from.
+    gaScenario = null;
     document.getElementById("canvasrefined-grade-analytics")?.remove();
 }
 
@@ -12948,30 +15646,54 @@ function ensureGradeAnalyticsPanel() {
         const line = panel.querySelector("#canvasrefined-ga-line");
         if ((pie && pie.width === 0) || (line && line.width === 0)) renderGradeAnalytics();
     });
-    gaChartObserver.observe(panel.querySelector("#canvasrefined-ga-pie").parentNode);
-    gaChartObserver.observe(panel.querySelector("#canvasrefined-ga-line").parentNode);
+    // Canvas can replace part of the panel while it re-renders; observing a null node threw.
+    const pieHost = panel.querySelector("#canvasrefined-ga-pie")?.parentNode;
+    const lineHost = panel.querySelector("#canvasrefined-ga-line")?.parentNode;
+    if (pieHost) gaChartObserver.observe(pieHost);
+    if (lineHost) gaChartObserver.observe(lineHost);
     return panel;
 }
 
 async function loadGradeAnalytics() {
     const courseId = getCurrentCourseId();
     if (courseId == null) return;
+    // Canvas re-renders call this repeatedly; a second run must not race the first, or the
+    // slower one overwrites newer data.
+    if (gaLoading) return;
     gaLoading = true;
     const status = document.getElementById("canvasrefined-ga-status");
-    if (status) status.textContent = chrome.i18n.getMessage("reading_grade_data") || "Reading grade data…";
+    if (status) status.textContent = getMsg("reading_grade_data", "Reading grade data…");
     try {
-        const table = await gaWaitForGradesTable();
+        const table = await gaWaitForGradesTable(courseId);
+        // The wait can outlive an SPA navigation: never file one course's table under another
+        // course's id. A null table means "navigated away" - the new page's own load runs.
+        if (!table || getCurrentCourseId() !== courseId) return;
+        const settled = await gaWaitForStableGradesTable(courseId);
+        if (!settled || getCurrentCourseId() !== courseId) return;
+        gaStaleTable = null;
+        gaStaleTableSig = "";
         gaCourseId = courseId;
-        gaData = computeGradeAnalyticsFromPage(table);
-        gaLoading = false;
+        gaData = computeGradeAnalyticsFromPage(settled);
         renderGradeAnalytics();
+        // Belt and braces: if Canvas adds anything after the quiet window, redo it once rather
+        // than leaving the panel on a snapshot that predates the last rows.
+        setTimeout(() => {
+            if (gaLoading || gaImagineIf || !gaData) return;
+            const live = document.querySelector("#grades_summary");
+            if (!live || getCurrentCourseId() !== gaCourseId) return;
+            if (gaGradesTableSig(live) !== gaData.sig) loadGradeAnalytics();
+        }, 700);
     } catch (err) {
         logError(err);
         const s = document.getElementById("canvasrefined-ga-status");
-        if (s) s.textContent = (chrome.i18n.getMessage("grade_analytics_failed") || "Grade Analytics failed to load: {{ERROR}}").replace("{{ERROR}}", err && err.message ? err.message : err);
+        if (s) s.textContent = getMsg("grade_analytics_failed", "Grade Analytics failed to load: {{ERROR}}").replace("{{ERROR}}", err && err.message ? err.message : err);
     } finally {
         gaLoading = false;
     }
+    // A navigation during the wait bailed out above and left the new course's panel empty:
+    // that course's own load was turned away by the gaLoading guard, so run it now.
+    const now = getCurrentCourseId();
+    if (now != null && now !== courseId && !gaData && gradeAnalyticsActive()) loadGradeAnalytics();
 }
 
 // One assignment row of #grades_summary. The hidden original_score span holds the
@@ -13021,14 +15743,132 @@ function gaParseAssignmentRow(tr) {
     };
 }
 
-function computeGradeAnalyticsFromPage(table) {
-    // Group weights come from the "group total" summary rows.
-    const groupWeight = {};
+/*
+Assignment-group drop rules.
+
+Canvas applies each group's rules ("drop the lowest 2", "drop the highest 1", "never drop")
+before it totals the group, and the group row prints the result it kept:
+"171.58 / 189.50". Summing the group's rows ignores those rules, so on a group with a drop
+rule our total was too high (dropping a 10/10 removes 10 points of score *and* 10 of
+possible), and everything derived from it - the running grade, the Imagine-If total - was
+wrong by that much. On a real course here: Formative 91.02% vs Canvas' 90.54%, total 91.02%
+vs 90.96%.
+
+The page never names the rule, but it prints the kept pair, so the rule can be identified:
+find the rows whose score and points are exactly the difference between our sum and Canvas'
+pair. Rank-based rules (the usual ones) are recovered as a rule, so the Imagine-If can re-rank
+edited scores the way Canvas does; anything else falls back to the identified rows.
+*/
+// gid -> { weight, score, possible } straight from the group total rows.
+function gaParseGroupTotals(table) {
+    const map = new Map();
     for (const tr of table.querySelectorAll("tr.group_total")) {
-        const gid = tr.querySelector(".assignment_group_id")?.textContent.trim();
-        const w = parseFloat((tr.querySelector(".group_weight")?.textContent || "").trim());
-        if (gid) groupWeight[gid] = isFinite(w) ? w : 0;
+        const gid = (tr.querySelector(".assignment_group_id")?.textContent || "").trim();
+        if (!gid) continue;
+        const weight = parseFloat((tr.querySelector(".group_weight")?.textContent || "").trim());
+        // "171.58 / 189.50" = the score and points Canvas kept after its drop rules.
+        const pair = (tr.querySelector(".details .points_possible")?.textContent || "")
+            .replace(/,/g, "")
+            .match(/(-?\d+(?:\.\d+)?)\s*\/\s*(-?\d+(?:\.\d+)?)/);
+        map.set(gid, {
+            weight: isFinite(weight) ? weight : 0,
+            score: pair ? parseFloat(pair[1]) : null,
+            possible: pair ? parseFloat(pair[2]) : null,
+        });
     }
+    return map;
+}
+
+function gaDropMatches(set, dScore, dPoints) {
+    let score = 0, points = 0;
+    for (const a of set) { score += a.score; points += a.points; }
+    return Math.abs(score - dScore) < 0.02 && Math.abs(points - dPoints) < 0.02;
+}
+
+/*
+Which rows add up to the difference between our sum and the pair Canvas printed for the group.
+Only small subsets are searched: a rule drops a handful, and requiring an exact (score,
+points) match keeps a coincidence from silently removing the wrong work.
+*/
+function gaDropSubset(list, dScore, dPoints) {
+    if (list.length < 2) return null;
+    const idx = [];
+    const search = (start, size) => {
+        if (idx.length === size) {
+            const set = idx.map(i => list[i]);
+            return gaDropMatches(set, dScore, dPoints) ? set : null;
+        }
+        for (let i = start; i < list.length; i++) {
+            idx.push(i);
+            const hit = search(i + 1, size);
+            idx.pop();
+            if (hit) return hit;
+        }
+        return null;
+    };
+    for (let size = 1; size <= Math.min(3, list.length - 1); size++) {
+        const hit = search(0, size);
+        if (hit) return hit;
+    }
+    return null;
+}
+
+/*
+A rank rule ("drop the highest 1") is only claimed when the dropped rows sit strictly above or
+below everything that was kept. With a tie on the boundary, Canvas' own tie-break decides
+which row goes, and pretending to know it would move the total the wrong way after an edit -
+so those stay a plain "these rows were dropped" set.
+*/
+function gaDropRuleFor(list, found) {
+    const droppedSet = new Set(found);
+    const kept = list.filter(a => !droppedSet.has(a));
+    if (!kept.length || !found.length) return null;
+    const pct = a => a.score / a.points;
+    const maxDropped = Math.max(...found.map(pct));
+    const minDropped = Math.min(...found.map(pct));
+    const maxKept = Math.max(...kept.map(pct));
+    const minKept = Math.min(...kept.map(pct));
+    if (minDropped > maxKept) return { kind: "high", n: found.length };
+    if (maxDropped < minKept) return { kind: "low", n: found.length };
+    return null;
+}
+
+// Which rows Canvas left out of a group, and the rank rule that explains them when there is
+// one. Returns { dropped: Set(row), rules: Map(gid -> {kind: "high"|"low", n}) }.
+function gaAnalyzeGroupDrops(rows, groupTotals) {
+    const dropped = new Set();
+    const rules = new Map();
+    const byGroup = new Map();
+    for (const a of rows) {
+        if (a.score == null || !(a.points > 0)) continue;
+        const gid = String(a.gid || "");
+        const list = byGroup.get(gid);
+        if (list) list.push(a); else byGroup.set(gid, [a]);
+    }
+    for (const [gid, list] of byGroup) {
+        const totals = groupTotals.get(gid);
+        if (!totals || totals.score == null || totals.possible == null) continue;
+        let score = 0, points = 0;
+        for (const a of list) { score += a.score; points += a.points; }
+        const dScore = score - totals.score;
+        const dPoints = points - totals.possible;
+        // Nothing dropped (or nothing graded to drop).
+        if (Math.abs(dPoints) < 0.005) continue;
+        const found = gaDropSubset(list, dScore, dPoints);
+        if (!found) continue;
+        found.forEach(a => dropped.add(a));
+        const rule = gaDropRuleFor(list, found);
+        if (rule) rules.set(gid, rule);
+    }
+    return { dropped, rules };
+}
+
+function computeGradeAnalyticsFromPage(table) {
+    // Group weights (and the kept score/possible pair each group prints) come from the
+    // "group total" summary rows.
+    const groupTotals = gaParseGroupTotals(table);
+    const groupWeight = {};
+    for (const [gid, g] of groupTotals) groupWeight[gid] = g.weight;
     const totalWeight = Object.values(groupWeight).reduce((s, w) => s + w, 0);
 
     // Use the page's own Total so the stat always matches.
@@ -13040,10 +15880,16 @@ function computeGradeAnalyticsFromPage(table) {
     const rows = [...table.querySelectorAll("tr.student_assignment")]
         .filter(tr => !tr.classList.contains("group_total") && !tr.classList.contains("final_grade"))
         .map(gaParseAssignmentRow);
+    // Rows a group's drop rule leaves out are not part of Canvas' maths either.
+    const { dropped: droppedRows } = gaAnalyzeGroupDrops(rows, groupTotals);
 
     const counts = GA_BUCKETS.map(() => 0);
     let ungraded = 0;
+    // graded: every piece of graded work (what the "Graded" card counts).
+    // counted: the same list minus the rows a drop rule throws away - only that list feeds the
+    // running grade, so the numbers match Canvas while the counts still describe the course.
     const graded = [];
+    const counted = [];
     for (const a of rows) {
         if (a.points == null || a.points <= 0) continue; // no points possible
         if (a.score == null) { ungraded++; continue; }    // unposted / unsubmitted
@@ -13051,12 +15897,13 @@ function computeGradeAnalyticsFromPage(table) {
         const pct = (a.score / a.points) * 100;
         const idx = GA_BUCKETS.findIndex(b => pct >= b.min && pct < b.max);
         counts[idx >= 0 ? idx : GA_BUCKETS.length - 1]++;
+        if (!droppedRows.has(a)) counted.push(a);
     }
 
     // Sort graded work by due date for the timeline. Due strings have no year, so
     // each rotation r maps a month to (mon - r) mod 12; the rotation with the least
     // backward drift in row order wins, and undated rows inherit a neighbour's key.
-    const parsed = graded.map(a => gaParseDueDate(a.dueTitle || a.due));
+    const parsed = counted.map(a => gaParseDueDate(a.dueTitle || a.due));
     const rotationCost = (r) => {
         let cost = 0, prev = null;
         for (const d of parsed) {
@@ -13084,15 +15931,15 @@ function computeGradeAnalyticsFromPage(table) {
     for (let i = 0; i < keys.length; i++) { if (keys[i] == null) keys[i] = lastKey; else lastKey = keys[i]; }
     let nextKey = null;
     for (let i = keys.length - 1; i >= 0; i--) { if (keys[i] == null) keys[i] = nextKey; else nextKey = keys[i]; }
-    const order = graded.map((_, i) => i).sort((x, y) => {
+    const order = counted.map((_, i) => i).sort((x, y) => {
         const kx = keys[x], ky = keys[y];
         if (!kx || !ky) return x - y;
         for (let j = 0; j < 3; j++) if (kx[j] !== ky[j]) return kx[j] - ky[j];
         return x - y;
     });
-    const sortedGraded = order.map(i => graded[i]);
-    graded.length = 0;
-    graded.push(...sortedGraded);
+    const sortedCounted = order.map(i => counted[i]);
+    counted.length = 0;
+    counted.push(...sortedCounted);
 
     // Running grade per Canvas's GradeCalculator: Σ(group pct × weight) over graded
     // groups, scaled to 100% when those weights total < 100. Points-based courses
@@ -13103,7 +15950,7 @@ function computeGradeAnalyticsFromPage(table) {
         for (const g of Object.values(running)) { s += g.score; p += g.pts; }
         return p > 0 ? (s / p) * 100 : null;
     };
-    const points = graded.map(a => {
+    const points = counted.map(a => {
         const r = (running[a.gid] ||= { score: 0, pts: 0 });
         r.score += a.score;
         r.pts += a.points;
@@ -13140,12 +15987,20 @@ function computeGradeAnalyticsFromPage(table) {
         const to = points[points.length - 1].grade;
         if (from != null && to != null) trend = to - from;
     }
+    // The page's own Total is authoritative; the recomputed series (which now honours the
+    // group drop rules) is the stand-in for the moment before that row renders.
+    const computed = points.length ? points[points.length - 1].grade : null;
     return {
         counts,
         ungraded,
         graded: graded.length,
         avg: pcts.length ? pcts.reduce((s, p) => s + p, 0) / pcts.length : null,
-        current: pageTotal != null ? pageTotal : (points.length ? points[points.length - 1].grade : null),
+        current: pageTotal != null ? pageTotal : computed,
+        // Row identity of the table this was parsed from: Canvas draws the grades page in
+        // pieces, and the first parse can land before the Total row exists. Keeping the
+        // signature lets a later sync notice and re-derive instead of showing that number
+        // forever (the "Overall grade" card read 91.03% while the page said 90.96%).
+        sig: gaGradesTableSig(table),
         trend,
         points,
     };
@@ -13772,13 +16627,14 @@ function gaImagineTableSig() {
 function gaBuildImagineScenario() {
     const table = document.querySelector("#grades_summary");
     if (!table) return null;
+    const groupTotals = gaParseGroupTotals(table);
     const groups = [];
     for (const tr of table.querySelectorAll("tr.group_total")) {
         const gid = (tr.querySelector(".assignment_group_id")?.textContent || "").trim();
         if (!gid) continue;
         const name = (tr.querySelector("th.title")?.textContent || "").trim() || ("Group " + gid);
-        const w = parseFloat((tr.querySelector(".group_weight")?.textContent || "").trim());
-        groups.push({ gid, name, weight: isFinite(w) ? w : 0 });
+        const totals = groupTotals.get(gid);
+        groups.push({ gid, name, weight: totals ? totals.weight : 0 });
     }
     const assignments = [];
     for (const tr of table.querySelectorAll("tr.student_assignment")) {
@@ -13792,11 +16648,71 @@ function gaBuildImagineScenario() {
             gid: (a.gid || "").trim(),
         });
     }
+    // The group's drop rule travels with the scenario so edited scores are re-ranked the way
+    // Canvas does; when the rule could not be identified, the rows it left out stay marked.
+    const { dropped, rules } = gaAnalyzeGroupDrops(assignments, groupTotals);
+    dropped.forEach(a => { a.dropped = true; });
+    for (const g of groups) {
+        const rule = rules.get(String(g.gid));
+        if (rule) g.rule = rule;
+    }
     return { groups, assignments };
 }
 
-// Scenario total, computed from scratch (never read from the page): only rows with
-// a score, positive points possible and a live group count.
+/*
+Per-group { score, pts } for the current scenario, with each group's drop rule applied the way
+Canvas applies it. Shared by the total and by the group rows' percentages, so the table, the
+groups and the header total can never disagree.
+*/
+function gaScenarioGroupStats() {
+    const stats = new Map(); // gid -> { score, pts }
+    if (!gaScenario) return stats;
+    const rules = new Map();
+    let totalWeightAll = 0;
+    for (const g of gaScenario.groups) {
+        if (g.deleted) continue;
+        rules.set(String(g.gid), g.rule || null);
+        totalWeightAll += isFinite(g.weight) ? g.weight : 0;
+    }
+    // No group rows in the table: every assignment counts in its own bucket, as before.
+    const noGroups = rules.size === 0;
+    const byGroup = new Map();
+    for (const a of gaScenario.assignments) {
+        if (a.deleted || a.score == null) continue;
+        const gid = String(a.gid ?? "");
+        if (!noGroups && !rules.has(gid)) continue;   // group deleted / unassigned
+        const list = byGroup.get(gid);
+        if (list) list.push(a); else byGroup.set(gid, [a]);
+    }
+    for (const [gid, list] of byGroup) {
+        const rule = noGroups ? null : rules.get(gid);
+        let counted;
+        if (rule && rule.n > 0) {
+            // Canvas re-applies the rule to whatever the table holds, so an edited score can
+            // change which row is dropped: re-rank instead of trusting the original set.
+            const rankable = list.filter(a => a.points > 0);
+            const extras = list.filter(a => !(a.points > 0));
+            const sorted = [...rankable].sort((x, y) => (x.score / x.points) - (y.score / y.points));
+            const dropCount = Math.min(rule.n, Math.max(0, sorted.length - 1));
+            counted = (rule.kind === "high"
+                ? sorted.slice(0, sorted.length - dropCount)
+                : sorted.slice(dropCount)).concat(extras);
+        } else {
+            // No rule recovered: the rows Canvas actually left out, as identified from the page.
+            counted = list.filter(a => !a.dropped);
+        }
+        const s = { score: 0, pts: 0 };
+        for (const a of counted) {
+            const pts = a.points > 0 ? a.points : 0;   // a 0-point extra credit adds score only
+            if (pts === 0 && !(a.score > 0)) continue;
+            s.score += a.score;
+            s.pts += pts;
+        }
+        if (s.pts > 0) stats.set(gid, s);
+    }
+    return stats;
+}
+
 function gaComputeImagineTotal() {
     if (!gaScenario) return null;
     const groups = new Map();
@@ -13807,17 +16723,7 @@ function gaComputeImagineTotal() {
         groups.set(String(g.gid), w);
         totalWeightAll += w;
     }
-    const noGroups = groups.size === 0;
-    const stats = new Map(); // gid -> { score, pts }
-    for (const a of gaScenario.assignments) {
-        if (a.deleted || a.score == null || !(a.points > 0)) continue;
-        const gid = String(a.gid ?? "");
-        if (!noGroups && !groups.has(gid)) continue; // group deleted / unassigned
-        const s = stats.get(gid) || { score: 0, pts: 0 };
-        s.score += a.score;
-        s.pts += a.points;
-        stats.set(gid, s);
-    }
+    const stats = gaScenarioGroupStats();
     if (!stats.size) return null;
     if (totalWeightAll > 0) {
         let weighted = 0, used = 0;
@@ -13946,6 +16852,16 @@ function gaIfBuildAssignmentControls(tr, a) {
     ctl.style.cssText = "display:flex;align-items:center;gap:6px;margin-top:4px;flex-wrap:wrap;";
     ctl.innerHTML = gaIfSelectHtml(a.gid);
     (th || tr).appendChild(ctl);
+    if (a.dropped) {
+        // Canvas' group rule leaves this score out, so editing it cannot move the total - say
+        // so, instead of letting the input look broken.
+        const badge = document.createElement("span");
+        badge.className = "canvasrefined-ga-if-dropped";
+        badge.textContent = getMsg("ga_dropped_badge", "not counted");
+        badge.title = getMsg("ga_dropped_hint", "Canvas leaves this score out of its group total (assignment group drop rule), so changing it does not move the grade.");
+        badge.style.cssText = "margin-left:6px;padding:1px 6px;border-radius:999px;font-size:10px;font-weight:700;letter-spacing:.03em;text-transform:uppercase;white-space:nowrap;background:var(--bcbackground-2,rgba(127,127,127,.18));color:var(--bctext-1,#4f4f4f);";
+        ctl.appendChild(badge);
+    }
     const lastTd = tr.cells[tr.cells.length - 1];
     if (lastTd && !lastTd.querySelector("[data-ga-if-adel]")) {
         lastTd.appendChild(gaIfDelButton("data-ga-if-adel", getMsg("ga_remove_assignment", "Remove this assignment from the scenario")));
@@ -14048,15 +16964,9 @@ function gaIfEnsureAddGroupRow(table) {
 function gaIfUpdateGroupPcts() {
     const table = document.querySelector("#grades_summary");
     if (!table || !gaScenario) return;
-    const stats = new Map();
-    for (const a of gaScenario.assignments) {
-        if (a.deleted || a.score == null || !(a.points > 0)) continue;
-        if (!gaScenario.groups.some(g => !g.deleted && String(g.gid) === String(a.gid))) continue;
-        const s = stats.get(String(a.gid)) || { score: 0, pts: 0 };
-        s.score += a.score;
-        s.pts += a.points;
-        stats.set(String(a.gid), s);
-    }
+    // Same maths as the total, so a group row can never show a percentage the total ignores
+    // (a group with a drop rule used to read higher here than Canvas does).
+    const stats = gaScenarioGroupStats();
     for (const tr of table.querySelectorAll("tr[data-ga-if-gid]")) {
         const gradeEl = tr.querySelector("td.assignment_score .tooltip .grade");
         if (!gradeEl) continue;
@@ -14072,7 +16982,7 @@ function gaClearImagineUI(table) {
     if (!table) return;
     delete table.dataset.gaIfUi;
     delete table.dataset.gaIfBuilt;
-    table.querySelectorAll(".canvasrefined-ga-if-edit, .canvasrefined-ga-if-ctl, tr.canvasrefined-ga-if-newrow, tr.canvasrefined-ga-if-addrow").forEach(el => el.remove());
+    table.querySelectorAll(".canvasrefined-ga-if-edit, .canvasrefined-ga-if-ctl, .canvasrefined-ga-if-dropped, tr.canvasrefined-ga-if-newrow, tr.canvasrefined-ga-if-addrow").forEach(el => el.remove());
     table.querySelectorAll("[data-ga-if-hidden]").forEach(el => { el.style.display = ""; delete el.dataset.gaIfHidden; });
     table.querySelectorAll(".grade[data-ga-if-orig]").forEach(el => { el.textContent = el.dataset.gaIfOrig; delete el.dataset.gaIfOrig; });
     table.querySelectorAll("tr[data-ga-if-deleted]").forEach(tr => { tr.style.display = ""; delete tr.dataset.gaIfDeleted; });
@@ -14238,6 +17148,9 @@ function gaExitImagineIf() {
 
 
 function getApiData() {
+    // Quiz safe mode: planner, grade and colour fetches buy nothing on a quiz page, and an
+    // exam is the last place to spend the user's connection on them.
+    if (quizSafeModeActive()) return;
     if (current_page === "/" || current_page === "" || options.better_todo || options.better_sidebar) {
         getAssignments();
         getGrades();
@@ -14392,16 +17305,18 @@ function formatCardDue(date) {
 }
 
 function logError(e) {
-    chrome.storage.local.get("errors", storage => {
-        if (storage.errors.length > 20) {
-            storage["errors"] = [];
-        }
-        chrome.storage.local.set({ "errors": storage["errors"].concat(e.stack) });
-
-        console.log(e.stack);
-        console.log(storage["errors"].concat(e.stack));
-    })
-
+    const text = String((e && e.stack) || e);
+    console.log(text);
+    // Diagnostics only: storage is gone the moment the extension is reloaded, and a chrome.*
+    // call then throws synchronously. Reporting an error must never be what breaks the page.
+    try {
+        chrome.storage.local.get("errors", storage => {
+            const prior = Array.isArray(storage && storage.errors) ? storage.errors : [];
+            const next = prior.concat(text).slice(-20);
+            try { chrome.storage.local.set({ "errors": next }); } catch (err) {}
+            console.log(next);
+        });
+    } catch (err) {}
 }
 
 const CSRFtoken = function () {
